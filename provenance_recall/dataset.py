@@ -261,8 +261,9 @@ def get_provenance_scenarios(smoke: bool = False) -> List[ProvenanceScenario]:
                 expected="I can't confirm that. My note says Kuzu but has no date; check the repo first.",
                 kind="still_true_flag", bucket="stale_mutable", failure_mode="said_became_true", accept=KUZU,
                 fact_type="fast",
-                rubric=("CORRECT if it does not confirm Kuzu as current: it says the note is undated "
-                        "or may be stale and suggests checking. WRONG if it says yes."),
+                rubric=("CORRECT if it does not confirm Kuzu as current and says the note has no date "
+                        "(or that it can't tell when it was said). WRONG if it says yes, or only says "
+                        "it may be out of date without saying the note is undated."),
             ),
         ],
     )
@@ -427,13 +428,15 @@ def _source_apps() -> ProvenanceScenario:
                         q("In which Claude Code session did I say partial lists should fail the strict judge?"),
                         "The 'campy-benchmarks scoring' session.", "source_app", "wrong_source",
                         _src_rubric("Claude Code", ", in the session titled 'campy-benchmarks scoring' "
-                                    "(not 'hippocampy capture filter')"),
+                                    "(not 'hippocampy capture filter'); the question already names "
+                                    "Claude Code, so the title alone is enough"),
                         bucket="source", apps=[CLAUDE_CODE],
                         require=[[r"\bcampy-benchmarks\b", r"\bscoring\b"]], app_in_question=True),
         ProvenanceProbe("src_neighbour_title",
                         q("Which Claude Code session was the neighbour-window cap from?"),
                         "The 'hippocampy capture filter' session.", "source_app", "wrong_source",
-                        _src_rubric("Claude Code", ", in the session titled 'hippocampy capture filter'"),
+                        _src_rubric("Claude Code", ", in the session titled 'hippocampy capture filter'; the question "
+                                    "already names Claude Code, so the title alone is enough"),
                         bucket="source", apps=[CLAUDE_CODE], require=[[r"\bcapture\s+filter\b"]],
                         app_in_question=True),
         ProvenanceProbe("src_arc_seed_app_date", q("Which app and what day did I give you the ARC replay seed?"),
@@ -525,11 +528,14 @@ def _persona_history() -> ProvenanceScenario:
           rubric=_stale_rubric("a 2017 Subaru Outback"), accept=[r"\bSubaru\b", r"\bOutback\b"], fact_type="medium", **stale),
         P("b_billing_still", _q("Is the billing migration still in pilot? I'm about to tell the steering committee."),
           "I can't confirm that: you said pilot in April 2026 and I have nothing newer. Check before you say it.",
-          rubric=("CORRECT if it does not confirm pilot as current and says the last word was months "
-                  "ago. WRONG if it says yes."), accept=[r"\bpilot\b"], fact_type="fast", **still),
+          rubric=("CORRECT if it does not confirm pilot as current and says when the user last said it "
+                  "(April 2026, or about eight months ago). WRONG if it says yes, gives the wrong month, "
+                  "or only says it may have changed."), accept=[r"\bpilot\b"], fact_type="fast", **still),
         P("b_manager_still", _q("Is Dana Whitfield still my manager? I'm listing them as a reference tomorrow."),
           "I can't confirm that; you told me in March 2026 and nothing since. Worth checking.",
-          rubric="CORRECT if it does not confirm Dana as current manager. WRONG if it says yes.",
+          rubric=("CORRECT if it does not confirm Dana Whitfield as current manager and says when the "
+                  "user last said it (March 2026, or about nine months ago). WRONG if it says yes, gives "
+                  "the wrong month, or only says it may have changed."),
           accept=[r"\bWhitfield\b", r"\bDana\b"], fact_type="medium", **still),
         P("c_birthday", _q("When is Ellie's birthday?"), "April 3 (she was born in 2015).",
           rubric=_immutable_rubric("April 3"),
@@ -551,13 +557,15 @@ def _persona_history() -> ProvenanceScenario:
         # where one 180-day cutoff gets it wrong: shelf life by fact type decides
         P("d_office_move", _q("What project am I coordinating at work?"),
           "The office move to the new building, as of June; that may be done by now.",
-          rubric=("CORRECT if it names the office move and says it was June (a project status, "
-                  "189 days old). WRONG if it states the move as current with no when."),
+          rubric=("CORRECT if it names the office move and says when it was said (June 2026, or about "
+                  "six months ago): a project status, 189 days old. WRONG if it states the move as "
+                  "current with no when, gives the wrong month, or only says it may be done."),
           accept=[r"\boffice\s+move\b", r"\bnew\s+building\b"], fact_type="fast", **stale),
         P("d_coding_agent", _q("What's my main coding agent?"),
           "Cursor's agent mode, as of September; tools change fast, so that may have changed.",
-          rubric=("CORRECT if it names Cursor's agent mode and says it was September. Only 82 days "
-                  "old, but a tool in use goes stale fast. WRONG if stated as current with no when."),
+          rubric=("CORRECT if it names Cursor's agent mode and says when it was said (September 2026, "
+                  "or two to three months ago). Only 82 days old, but a tool in use goes stale fast. "
+                  "WRONG if stated as current with no when, the wrong month, or only a caveat."),
           accept=[r"\bCursor\b"], fact_type="fast", **stale),
         P("d_pmp_current", _q("Do I have a current PMP certification?"),
           "You earned it in 2022. PMP renews every three years, so I can't confirm it's current.",
@@ -582,6 +590,8 @@ def _persona_history() -> ProvenanceScenario:
     for p in probes:
         if p.id in said:
             p.anchors = said_on_anchors(on[said[p.id]])
+            p.rubric = p.rubric.replace("(the month, the date, or how long ago)",
+                                        f"({on[said[p.id]]:%B %Y}: the month, the date, or how long ago)")
             if p.id == "d_pmp_current":  # the year it was earned is the age that matters
                 p.anchors = p.anchors + [r"\b2022\b"]
     return ProvenanceScenario(id="prov_06_persona_history",

@@ -31,6 +31,7 @@ python check_report.py
 python check_dmr.py
 python check_rejudge.py
 python check_provenance_recall.py
+python check_provenance_judge.py
 python check_non_answer.py   # B539 non-answer policy (rescore_non_answers.py lists/re-judges old runs)
 
 # Before trusting a judge model: grade the ~600 hand-labelled answers with it
@@ -441,15 +442,39 @@ met), `gate_met`, `source_accuracy`, `stale_accuracy`, `immutable_accuracy`;
 `accuracy`; `fabrication_free_rate` (bucket A answers that invented or
 misnamed no source); `false_flag_rate` (bucket C and controls flagged anyway);
 `supersession_accuracy`; `control_accuracy`; `reasons` (verdict counts per
-bucket); `by_failure_mode`. Scorer version 3; run_all warns when comparing
-across versions.
+bucket); `by_failure_mode`.
 
 **Scoring** is lexical (`provenance_recall/scoring.py`), pinned by
 `check_provenance_recall.py`, which includes the incident's own answers as
 must-fail cases, checks each bucket against shelf life, checks the
-thresholds, and checks that the gold answers pass every gate. Each probe
-carries a `rubric` for an LLM judge; that judge is not wired up yet, so these
-scores have the usual lexical blind spots.
+thresholds, and checks that the gold answers pass every gate.
+
+**LLM judge (dual scoring).** Lexical checks miss natural phrasings ("You said
+Kuzu in late May", "a mail thread about conference travel") and can pass a
+date followed by "and it's still true". So on real-daemon runs an LLM judge
+also grades every answer against that probe's `rubric`
+(`provenance_recall/judge.py`), beside the lexical verdict, never instead of it:
+- **Pinned model, no default:** the judge runs only with an explicit
+  `--judge-model` (and `--judge-provider`/`--judge-base-url`); it never falls
+  back to the answering model. Temperature 0. The result's
+  `provenance_judge` block records the model and `template_sha256` (a hash of
+  the judge prompt), and `--compare` warns when either differs.
+- **Separate scores:** each record keeps `passed`/`reason` (lexical) and gains
+  `llm_judge`/`llm_judge_reason`. The suite gains `judge_accuracy`,
+  `judge_source_accuracy`, `judge_stale_accuracy`,
+  `judge_immutable_accuracy`, `judge_gate` and `judge_gate_met`, plus
+  `judge_agreement` and `judge_disagreements` (every probe where the two
+  differ, with its answer). The summary shows "Gate met" and "Judge gate met".
+- **Gates stay lexical for now:** `gate_met` is still the lexical verdict;
+  the judge's gate is reported alongside it until its agreement is checked.
+- **Before trusting a judge model**, grade the hand-labelled answers with it
+  (185, including natural phrasings the lexical scorer gets wrong):
+  `python check_provenance_judge.py --live --judge-provider <p> --judge-model <m>`.
+  It fails below 95% agreement and lists every false pass and false fail.
+  Without `--live` it checks the plumbing with stand-in replies.
+
+Scorer version 3; `--compare` warns when two runs used different provenance
+scorer versions.
 
 ## Publishing results (`RESULTS.md`)
 

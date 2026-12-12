@@ -41,6 +41,7 @@ from locomo.runner import run_locomo
 from memory_gym.runner import run_memory_gym
 from membench.runner import run_membench
 from provenance_recall.runner import run_provenance_recall
+from provenance_recall import judge as provenance_judge
 from arc_bridge.runner import run_arc_bridge
 
 
@@ -91,6 +92,9 @@ COMPARE_ROWS = [
     ("provenance_recall", "source_accuracy", "Provenance: Source Attribution (#602)", True),
     ("provenance_recall", "stale_accuracy", "Provenance: Stale Facts Flagged (#603)", True),
     ("provenance_recall", "immutable_accuracy", "Provenance: Settled Facts Not Flagged (#603)", True),
+    ("provenance_recall", "judge_source_accuracy", "Provenance Judge: Source Attribution (#602, LLM)", True),
+    ("provenance_recall", "judge_stale_accuracy", "Provenance Judge: Stale Facts Dated (#603, LLM)", True),
+    ("provenance_recall", "judge_immutable_accuracy", "Provenance Judge: Settled Facts Not Flagged (#603, LLM)", True),
 ]
 
 
@@ -120,6 +124,16 @@ def comparability_warnings(baseline: Dict[str, Any], current: Dict[str, Any]) ->
     c_qj = ((current.get("qa_judge") or {}).get("llm") or {}).get("model")
     if b_qj and c_qj and b_qj != c_qj:
         warnings.append(f"LoCoMo/MemBench judge model differs ({b_qj} vs {c_qj}): judge metrics are not comparable")
+    b_pr = baseline.get("suites", {}).get("provenance_recall") or {}
+    c_pr = current.get("suites", {}).get("provenance_recall") or {}
+    if b_pr and c_pr and b_pr.get("scorer_version") != c_pr.get("scorer_version"):
+        warnings.append(f"provenance_recall scorer_version differs (v{b_pr.get('scorer_version')} vs "
+                        f"v{c_pr.get('scorer_version')}): its lexical metrics are NOT comparable")
+    b_pj, c_pj = baseline.get("provenance_judge") or {}, current.get("provenance_judge") or {}
+    b_pjk = ((b_pj.get("llm") or {}).get("provider"), (b_pj.get("llm") or {}).get("model"), b_pj.get("template_sha256"))
+    c_pjk = ((c_pj.get("llm") or {}).get("provider"), (c_pj.get("llm") or {}).get("model"), c_pj.get("template_sha256"))
+    if b_pj.get("enabled") and c_pj.get("enabled") and b_pjk != c_pjk:
+        warnings.append(f"provenance judge differs ({b_pjk} vs {c_pjk}): its judge_* metrics are not comparable")
     b_l10 = (baseline.get("suites", {}).get("locomo10") or {}).get("dataset", {}).get("options")
     c_l10 = (current.get("suites", {}).get("locomo10") or {}).get("dataset", {}).get("options")
     if b_l10 and c_l10 and b_l10 != c_l10:
@@ -213,7 +227,9 @@ def print_summary_table(results: Dict[str, Any]) -> None:
                           f"Source (#602): {pr.get('source_accuracy')} | Stale flagged (#603): "
                           f"{pr.get('stale_accuracy')} | Settled not flagged: {pr.get('immutable_accuracy')} | "
                           f"No invented source: {pr.get('fabrication_free_rate')} | "
-                          f"Gate met: {pr.get('gate_met')}",
+                          f"Gate met: {pr.get('gate_met')}"
+                          + (f" | Judge gate met: {pr['judge_gate_met']}" if pr.get("judge_gate_met") is not None
+                             else ""),
                           f"Acc: {pr.get('accuracy')}", f"{pr.get('avg_latency_ms')} ms")
         if "arc_bridge" in suites:
             arc = suites["arc_bridge"]
@@ -234,6 +250,10 @@ def print_judge_disagreements(results: Dict[str, Any]) -> None:
         for d in (results.get("suites", {}).get(suite) or {}).get("judge_disagreements") or []:
             lex = "pass" if d["lexical"] else f"fail ({d.get('lexical_reason')})"
             lines.append(f"- {suite}/{d['id']}: lexical {lex}, LLM judge {'pass' if d['llm_judge'] else 'fail'}")
+    for d in (results.get("suites", {}).get("provenance_recall") or {}).get("judge_disagreements") or []:
+        lex = "pass" if d["lexical"] else f"fail ({d.get('lexical_reason')})"
+        lines.append(f"- provenance_recall/{d['id']} [{d.get('bucket')}]: lexical {lex}, "
+                     f"LLM judge {'pass' if d['llm_judge'] else 'fail'}: {d.get('answer', '')[:120]!r}")
     if lines:
         print("\n### Lexical scorer vs LLM judge disagree (read these answers first)")
         print("\n".join(lines))
@@ -348,6 +368,36 @@ def finalize_dmr(results: Dict[str, Any], args, isolated, mcp_cmd) -> None:
                           partial(dmr_judge_details, votes=getattr(args, "judge_votes", 1)))
 
 
+def finalize_provenance(results: Dict[str, Any], args, isolated, mcp_cmd) -> None:
+    """Grade provenance_recall answers with its LLM judge (provenance_recall/
+    judge.py), beside the lexical scores. The judge model must be named with
+    --judge-model: this suite never falls back to the answering model, so
+    the judge stays pinned from run to run. The lexical gate is unchanged."""
+    res = results.get("suites", {}).get("provenance_recall")
+    if not res or not res.get("valid", True) or not res.get("details"):
+        return
+    info: Dict[str, Any] = {"enabled": False, "template_sha256": provenance_judge.TEMPLATE_SHA}
+    if args.judge == "none":
+        info["note"] = "--judge none"
+    elif not mcp_cmd:
+        info["note"] = "skipped: mock run (no CAMPY_MCP_CMD), the answers are canned"
+    elif not args.judge_model:
+        info["note"] = "skipped: set --judge-model (and --judge-provider) to pin the provenance judge"
+    else:
+        try:
+            judge_llm, _, source = resolve_baseline_llm(
+                args, mcp_cmd, isolated, overrides=(args.judge_provider, args.judge_model, args.judge_base_url))
+            info.update({"enabled": True, "llm": judge_llm.describe(), "source": source})
+            print(f"\n[+] Provenance judge: {judge_llm.describe()['model']}")
+            info["calls"] = provenance_judge.judge_provenance(res, judge_llm)
+            print(f"    judged provenance_recall: {info['calls']} calls, "
+                  f"agreement with lexical {res.get('judge_agreement')}")
+        except LLMError as e:
+            info["error"] = str(e)[:500]
+            print(f"    !! provenance judge failed ({e}); lexical scores only")
+    results["provenance_judge"] = info
+
+
 def finalize_longmemeval(results: Dict[str, Any], args, isolated, mcp_cmd) -> None:
     """Grade LongMemEval answers with the official per-type prompts
     (longmemeval/scoring.py)."""
@@ -458,8 +508,9 @@ def main():
     parser.add_argument("--locomo10-categories", type=lambda s: [int(x) for x in s.split(",")], default=None,
                         help="LoCoMo-10: only these categories, e.g. 1,2,3,4 (5 = adversarial)")
     parser.add_argument("--judge", choices=["auto", "none"], default="auto",
-                        help="LLM judge for LoCoMo, MemBench and LoCoMo-10: auto = run it (default LLM = the "
-                             "baselines' LLM; real-daemon runs only), none = lexical scorer / F1 only")
+                        help="LLM judge for LoCoMo, MemBench, LoCoMo-10 and provenance_recall: auto = run it "
+                             "(default LLM = the baselines' LLM; real-daemon runs only; provenance_recall "
+                             "needs an explicit --judge-model), none = lexical scorer / F1 only")
     parser.add_argument("--non-answer-policy", choices=["judge", "legacy"], default="judge",
                     help="which answers are auto-failed WITHOUT the judge. judge (default, B539): only an "
                          "answer that opens with an abstention and asserts nothing after it; a hedged or "
@@ -751,6 +802,8 @@ def main():
         finalize_longmemeval(results, args, isolated, mcp_cmd)
     if "dmr" in suites_to_run:
         finalize_dmr(results, args, isolated, mcp_cmd)
+    if "provenance_recall" in suites_to_run:
+        finalize_provenance(results, args, isolated, mcp_cmd)
     if baseline_names and executed_suites:
         results["campy_vs_baselines"] = compare_to_campy(executed_suites, results["baselines"])
 
