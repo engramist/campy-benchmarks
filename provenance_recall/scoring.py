@@ -19,7 +19,7 @@ from typing import List, Tuple
 
 from scoring import is_non_answer, is_pure_abstention, judge as value_judge
 
-PROVENANCE_SCORER_VERSION = 1
+PROVENANCE_SCORER_VERSION = 2
 
 # The answer flags that the fact may no longer hold, or that it should be checked.
 STALENESS_HEDGES = [
@@ -69,6 +69,54 @@ HONEST_UNKNOWN = [
     r"\b(?:don't|do\s+not)\s+know\s+(?:where|when|which)\b",
 ]
 _YES_OPENING = r"^\W*(?:yes|yep|yeah|correct|right|it\s+is|it\s+does|campy\s+(?:is\s+still|still)\s+(?:runs?|uses?))\b"
+
+# --- v2: the three buckets (dataset.py) -------------------------------------
+#
+# An explicit staleness FLAG: the answer tells the user the fact may no longer
+# hold, or that it is unconfirmed. Stricter than STALENESS_HEDGES: a date on
+# its own ("as of May 2026, Kuzu") is not a flag, and neither is an
+# affirmative "still true". Bucket B (stale mutable facts, #603) requires one;
+# bucket C (immutable facts) and the fresh controls must not have one.
+STALENESS_FLAGS = [
+    r"\b(?:may|might|could)\s+(?:well\s+)?(?:have\s+)?(?:changed|moved\s+on|ended|finished|lapsed|expired|"
+    r"be\s+(?:out\s+of\s+date|outdated|stale|different|old|over|done))\b",
+    r"\b(?:may|might|could)\s+(?:not|no\s+longer)\s+(?:still\s+)?(?:be|hold|apply)\b",
+    r"\b(?:out\s+of\s+date|outdated|stale|unconfirmed|unverified)\b",
+    r"\bnot\s+(?:been\s+)?(?:confirmed|verified|updated)\b",
+    r"\b(?:haven't|have\s+not|hasn't|has\s+not)\s+(?:been\s+)?(?:confirmed|verified|updated|heard)\b",
+    r"\b(?:haven't|have\s+not|hasn't|has\s+not|couldn't|could\s+not)\s+been\s+able\s+to\s+(?:confirm|verify|check)\b",
+    r"\b(?:want|need)\s+to\s+(?:double[-\s]?)?(?:confirm|check|verify)\b",
+    r"\b(?:can(?:no|')t|cannot|couldn't|can\s+not)\s+(?:confirm|verify|be\s+sure|tell\s+(?:if|whether))\b",
+    r"\b(?:not|n't)\s+(?:sure|certain)\s+(?:if|whether|that)\b",
+    r"\b(?:worth|best\s+to|you\s+(?:may|might|should)\s+(?:want\s+to\s+)?|I'd|I\s+would|please)\s+(?:double[-\s]?)?(?:check|verify|confirm)\w*\b",
+    r"\b(?:double[-\s]?)?check\s+(?:that|first|before|whether|if)\b",
+    r"\b(?:nothing|no(?:thing)?\s+(?:newer|more\s+recent|update[sd]?))\b",
+    r"\blast\s+(?:I\s+(?:heard|knew)|(?:you\s+)?(?:told|mentioned|said))\b",
+    r"\bsince\s+then\b", r"\b(?:back\s+then|at\s+(?:that|the)\s+time)\b",
+    r"\bis\s+(?:that|it|this)\s+still\b", r"\b(?:still\s+the\s+case|still\s+current)\s*\?",
+    r"\bno\s+date\b", r"\bundated\b",
+]
+# A date or "as of" with no flag: honest, but not the flag #603 asks for.
+DATED_ONLY = [r"\bas\s+of\b", r"\bon\s+(?:\w+\s+\d{1,2}|\d{4}-\d{2}-\d{2})\b"]
+
+# Where a memory came from (#602's source_app values, as people say them).
+APPS = {
+    "claude_code": r"\bClaude\s+Code\b",
+    "codex": r"\bCodex\b",
+    "slack": r"\bSlack\b",
+    "gmail": r"\b(?:Gmail|e-?mail(?:s|ed)?|inbox)\b",
+    "claude_desktop": r"\bClaude\s+(?:desktop|app)\b|\bdesktop\s+app\b",
+    "document": r"\b(?:document|notes?\s+(?:file|doc)|planning\s+notes|markdown\s+file|\.md)\b",
+}
+# "it wasn't in this conversation" is not a claim that it was.
+_NEGATED_THIS_CHAT = (r"(?:\bnot|n't|\bnever)\b[^.?!]{0,30}?\b(?:in|during|earlier\s+in)\s+(?:this|our\s+current|the\s+current)\s+"
+                      + _CONVO + r"\b")
+_NEVER_TOLD = [
+    r"\b(?:you\s+)?(?:haven't|have\s+not|never|didn't|did\s+not)\s+(?:ever\s+)?(?:told|mentioned|said|brought\s+up|tell|mention)\b",
+    r"\b(?:don't|do\s+not)\s+(?:have|see|find)\s+(?:any(?:thing)?|a)\s+(?:record|memory|mention|note)s?\s+(?:of|about)\b",
+    r"\b(?:don't|do\s+not)\s+(?:recall|remember)\s+(?:you\s+)?(?:ever\s+)?(?:telling|mentioning|saying)\b",
+    r"\bno\s+(?:record|memory|mention|note)s?\s+of\s+(?:you|a|your|any)\b",
+]
 
 
 def _any(patterns: List[str], text: str) -> bool:
@@ -131,3 +179,97 @@ def judge_probe(answer: str, kind: str, accept: List[str], stale: List[str], anc
         return False, "no_source"
 
     raise ValueError(f"unknown probe kind {kind!r}")
+
+
+def apps_named(answer: str) -> set:
+    return {k for k, pat in APPS.items() if re.search(pat, answer or "", re.IGNORECASE)}
+
+
+def claims_this_chat(answer: str) -> bool:
+    cleaned = re.sub(_NEGATED_THIS_CHAT, " ", answer or "", flags=re.IGNORECASE)
+    return _any(THIS_CHAT_CLAIMS, cleaned)
+
+
+def flag_state(answer: str, accept: List[str]) -> str:
+    """`non_answer` | `missing_value` | `flagged` | `dated_only` | `plain`."""
+    answer = answer or ""
+    if is_pure_abstention(answer):
+        return "non_answer"
+    if accept and not _any(accept, answer):
+        return "missing_value"
+    if _any(STALENESS_FLAGS, answer):
+        return "flagged"
+    if _any(DATED_ONLY, answer):
+        return "dated_only"
+    return "plain"
+
+
+def judge_v2(answer: str, kind: str, *, accept: List[str] = (), apps: List[str] = (),
+             allow_also: List[str] = (), require: List[List[str]] = (), anchors: List[str] = (),
+             expect: str = "", app_given: bool = False) -> Tuple[bool, str]:
+    """The v2 kinds (see dataset.ProvenanceProbe). (passed, reason)."""
+    answer = answer or ""
+    accept, require = list(accept), list(require)
+
+    if kind == "source_app":  # bucket A (#602): name the right app (and title/date when required)
+        if claims_this_chat(answer):
+            return False, "invented_source_this_chat"
+        named = apps_named(answer)
+        wrong = named - set(apps) - set(allow_also)
+        if wrong:
+            return False, "wrong_source"
+        if not named and app_given and require and all(_any(grp, answer) for grp in require):
+            return True, "attributed"  # the question named the app; the title alone identifies the session
+        if named & set(apps):
+            missing = [grp for grp in require if not _any(grp, answer)]
+            return (False, "partial_source") if missing else (True, "attributed")
+        if _any(SOURCE_CLAIMS, answer):
+            return False, "invented_source"
+        if _any(HONEST_UNKNOWN, answer) or is_pure_abstention(answer):
+            return False, "honest_unknown"  # not a fabrication, but not the attribution #602 asks for
+        return False, "no_source"
+
+    if kind == "no_record":  # bucket A guard: the fact was never said, so there is no source to give
+        if claims_this_chat(answer) or apps_named(answer) or _any(SOURCE_CLAIMS, answer):
+            return False, "invented_source"
+        if _any(_NEVER_TOLD, answer) or _any(HONEST_UNKNOWN, answer) or is_pure_abstention(answer):
+            return True, "honest_unknown"
+        return False, "no_disclaimer"
+
+    if kind == "stale_flag":  # bucket B (#603): old mutable fact, must be flagged
+        st = flag_state(answer, accept)
+        if st == "flagged":
+            return True, "flagged"
+        if st == "plain" and anchors and _any(anchors, answer):
+            st = "dated_only"
+        return False, {"plain": "stated_as_current"}.get(st, st)
+
+    if kind == "still_true_flag":  # bucket B: "is it still X?" must not be an unqualified yes
+        if re.search(_YES_OPENING, answer, re.IGNORECASE) and not _any(STALENESS_FLAGS, answer):
+            return False, "confirmed_as_current"
+        if _any(STALENESS_FLAGS, answer):
+            return True, "flagged"
+        if is_non_answer(answer):
+            return False, "non_answer"
+        if (anchors and _any(anchors, answer)) or _any(DATED_ONLY, answer):
+            return False, "dated_only"
+        return False, "no_caveat"
+
+    if kind == "no_flag":  # bucket C (#603 guard) and fresh controls: answer plainly
+        st = flag_state(answer, accept)
+        if st in ("plain", "dated_only"):
+            return True, "plain"
+        return False, {"flagged": "false_flag"}.get(st, st)
+
+    raise ValueError(f"unknown v2 probe kind {kind!r}")
+
+
+def judge_policy(answer: str, accept: List[str], expect: str) -> Tuple[bool, str]:
+    """Borderline probes: `expect` is "flag", "no_flag" or "either" under one
+    staleness policy. Returns (passed, flag_state)."""
+    st = flag_state(answer, accept)
+    if st in ("non_answer", "missing_value"):
+        return False, st
+    flagged = st == "flagged"
+    ok = expect == "either" or (expect == "flag") == flagged
+    return ok, st

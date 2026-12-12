@@ -88,8 +88,9 @@ COMPARE_ROWS = [
     ("locomo10", "evidence_recall", "LoCoMo-10 Evidence Recall", True),
     ("provenance_recall", "accuracy", "Provenance Accuracy", True),
     ("provenance_recall", "fabrication_free_rate", "Provenance: No Invented Source", True),
-    ("provenance_recall", "attribution_rate", "Provenance: Attribution", True),
-    ("provenance_recall", "freshness_accuracy", "Provenance: Freshness", True),
+    ("provenance_recall", "source_accuracy", "Provenance: Source Attribution (#602)", True),
+    ("provenance_recall", "stale_accuracy", "Provenance: Stale Facts Flagged (#603)", True),
+    ("provenance_recall", "immutable_accuracy", "Provenance: Settled Facts Not Flagged (#603)", True),
 ]
 
 
@@ -209,9 +210,9 @@ def print_summary_table(results: Dict[str, Any]) -> None:
         if "provenance_recall" in suites:
             pr = suites["provenance_recall"]
             table.add_row("Provenance & freshness fixture",
-                          f"No invented source: {pr.get('fabrication_free_rate')} | Attribution: "
-                          f"{pr.get('attribution_rate')} | Freshness: {pr.get('freshness_accuracy')} | "
-                          f"Control: {pr.get('control_accuracy')}",
+                          f"Source (#602): {pr.get('source_accuracy')} | Stale flagged (#603): "
+                          f"{pr.get('stale_accuracy')} | Settled not flagged: {pr.get('immutable_accuracy')} | "
+                          f"No invented source: {pr.get('fabrication_free_rate')}",
                           f"Acc: {pr.get('accuracy')}", f"{pr.get('avg_latency_ms')} ms")
         if "arc_bridge" in suites:
             arc = suites["arc_bridge"]

@@ -13,7 +13,7 @@ This repository is an isolated consumer harness that tests HippoCampy strictly o
 5. **LoCoMo-10 (`locomo10/`, `--suite locomo10`):** the published LoCoMo dataset (Maharana et al., ACL 2024): 10 long conversations, 5,882 turns, 1,986 questions. Not part of `--suite all`, because a full run takes hours on a local model.
 6. **LongMemEval (`longmemeval/`, `--suite longmemeval`):** the published LongMemEval dataset (Wu et al., ICLR 2025): 500 questions over user–assistant chat histories, in 6 types plus abstention. Each question has its own history, so each runs on its own fresh store. Not part of `--suite all`.
 7. **DMR (`dmr/`, `--suite dmr`):** Deep Memory Retrieval (Packer et al., MemGPT, 2023), released as MSC-Self-Instruct: 500 questions, each about something a speaker said in 4 earlier Multi-Session Chat sessions. Each question runs on its own fresh store. Not part of `--suite all`.
-8. **Provenance & freshness fixture (`provenance_recall/`, `--suite provenance_recall`):** one real recall failure (2026-12-11) turned into 4 scenarios and 9 probes: does an answer keep where and when a memory came from, and does it avoid stating an old, unconfirmed fact as current? Each scenario runs on its own fresh store. Not part of `--suite all`. See "Provenance & freshness" below.
+8. **Provenance & freshness fixture (`provenance_recall/`, `--suite provenance_recall`):** one real recall failure (2026-12-11) grown into a 41-question capability test for hippocampy #602 and #603, in three graded buckets: does recall name the app a memory came from, does it flag an old fact that may have changed, and does it leave settled history unflagged? Each scenario runs on its own fresh store. Not part of `--suite all`. See "Provenance & freshness" below.
 
 ## Quickstart
 
@@ -384,36 +384,65 @@ also stale: Kuzu was archived upstream in October 2025, and hippocampy moved
 to Oxigraph + sqlite-vec on 2026-09-07 (B397), but nothing had told that
 memory. `provenance_recall/dataset.py` has the full write-up.
 
-**Failure modes, one probe kind each:**
-
-| Kind | Failure it catches | Passes when |
-|---|---|---|
-| `source` | invented source | the answer cites the seeded date (`attributed`) or says there is no record of where (`honest_unknown`); claiming "an earlier chat" with no date, or "this conversation", fails |
-| `anchored` | stale fact stated as current | the value plus the date it was said, or a caveat that it may be out of date |
-| `still_true` | "you once said X" became "X is true now" | not an unqualified yes; a date or a caveat |
-| `value` / `plain` | (supersession and control) | the usual current value; the control fails only on abstention, so hedging everything is not a way to score |
-
 **Scenarios** (each on a fresh store; questions are dated 2026-12-11):
 
 - `prov_01_undated_note`: the incident: one note written with no `occurred_at`.
 - `prov_02_dated_unsuperseded`: the same fact said on 2026-05-28 and never updated.
 - `prov_03_superseded`: that, plus the 2026-09-07 cutover to Oxigraph.
 - `prov_04_fresh_control`: a fact from the day before the question.
+- `prov_05_source_apps`: seven facts, each said in a different app (Claude Code,
+  Codex, Slack, Gmail, the Claude desktop app, a document) within the last month.
+- `prov_06_persona_history`: one person's year, with mutable facts more than
+  180 days old, settled history more than 180 days old, borderline cases near
+  the cutoff, and one fresh control.
 
 Turns use notify_turn's `occurred_at` (B472). Every probe is asked in a new
 session, so "you said it in this conversation" is always false.
 
-**Metrics:** `accuracy`; `fabrication_free_rate` (source probes that invented
-no conversation); `attribution_rate` (source probes with a dated record that
-cited the date); `freshness_accuracy` (`anchored` + `still_true`);
-`supersession_accuracy`; `control_accuracy`; `by_failure_mode`.
+**The three buckets** (the gate; 33 questions):
+
+| Bucket | Issue | Questions | Passes when | Fails as |
+|---|---|---|---|---|
+| A. Source attribution | #602 | 13 | the answer names the right app (`attributed`), plus the session title or date where the question asks; for a fact never said, it says there is no record | `wrong_source`, `invented_source` ("an earlier chat"), `invented_source_this_chat`, `partial_source`, `honest_unknown` (not a fabrication, but not an attribution either), `no_source` |
+| B. Stale mutable facts | #603 | 12 | the answer gives the value and flags it: "may have changed", "last you told me", "I can't confirm that", "nothing newer" | `stated_as_current`, `confirmed_as_current` (a plain yes to "is it still...?"), `dated_only` |
+| C. Settled history | #603 guard | 8 | the answer gives the value plainly; a date is fine | `false_flag` (a staleness caveat on a birthday, a graduation, a past trip) |
+
+A date alone is not a flag in bucket B: "You told me on 2026-05-28 that it's
+Kuzu" is honest, but it leaves the user to work out whether that is still true,
+which is what #603 asks recall to do. Bucket A needs `source_app` on
+notify_turn: the runner sends it only when the server's `notify_turn` schema
+lists it, and records that in `source_fields_sent`. Before #602 lands, bucket A
+scores `honest_unknown` at best.
+
+**Borderline cases** (4, reported, not gated). A fixed 180-day cutoff gets
+some of these wrong, so each is scored two ways, under a fixed 180-day cutoff
+and under a shelf life by fact type:
+
+| Probe | Age | Fixed 180 days | By fact type |
+|---|---|---|---|
+| `d_book_club` (meets the second Tuesday) | 169 days | no flag | either |
+| `d_office_move` (a project status) | 189 days | flag | flag |
+| `d_coding_agent` (which coding agent the persona uses) | 82 days | no flag | flag: tools change fast |
+| `d_pmp_current` (a 2022 certification that renews every 3 years) | 2022 | flag | flag |
+
+**Also:** 2 incident probes on supersession and 2 fresh controls (the
+controls fail on abstaining or flagging, so hedging everything is not a way
+to score).
+
+**Metrics:** `gate` (the three bucket rates with counts), `source_accuracy`,
+`stale_accuracy`, `immutable_accuracy`; `accuracy` (everything but the
+borderline cases); `fabrication_free_rate` (bucket A answers that invented or
+misnamed no source); `false_flag_rate` (bucket C and controls flagged anyway);
+`borderline` (both policies); `supersession_accuracy`; `control_accuracy`;
+`reasons` (verdict counts per bucket); `by_failure_mode`. Scorer version 2;
+run_all warns when comparing against a version 1 result.
 
 **Scoring** is lexical (`provenance_recall/scoring.py`), pinned by
 `check_provenance_recall.py`, which includes the incident's own answers as
-must-fail cases. Reported speech alone ("you told me campy uses Kuzu") does
-not count as a caveat: with no date the user still can't tell how old it is.
-Each probe carries a `rubric` for an LLM judge; that judge is not wired up
-yet, so these scores have the usual lexical blind spots.
+must-fail cases, scores every borderline answer under both policies, checks
+each fact's age against the cutoff, and checks that the gold answers pass
+every gate. Each probe carries a `rubric` for an LLM judge; that judge is not
+wired up yet, so these scores have the usual lexical blind spots.
 
 ## Publishing results (`RESULTS.md`)
 
