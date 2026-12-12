@@ -212,7 +212,8 @@ def print_summary_table(results: Dict[str, Any]) -> None:
             table.add_row("Provenance & freshness fixture",
                           f"Source (#602): {pr.get('source_accuracy')} | Stale flagged (#603): "
                           f"{pr.get('stale_accuracy')} | Settled not flagged: {pr.get('immutable_accuracy')} | "
-                          f"No invented source: {pr.get('fabrication_free_rate')}",
+                          f"No invented source: {pr.get('fabrication_free_rate')} | "
+                          f"Gate met: {pr.get('gate_met')}",
                           f"Acc: {pr.get('accuracy')}", f"{pr.get('avg_latency_ms')} ms")
         if "arc_bridge" in suites:
             arc = suites["arc_bridge"]

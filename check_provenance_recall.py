@@ -5,9 +5,9 @@ campy-benchmarks / check_provenance_recall.py
 Self-test for the provenance & freshness fixture (provenance_recall/). For
 every probe: the gold answer and natural paraphrases pass, and the answers
 the incident actually produced (2026-12-11, see provenance_recall/dataset.py)
-fail. It also checks each borderline probe under both shelf-life policies, the
-fact dates against the 180-day cutoff, the bucket sizes, and that the gold
-answers pass every gate. No daemon needed:
+fail. It also checks that each fact's bucket follows from its age and its
+fact type's shelf life, the bucket sizes, the gate thresholds, and that the
+gold answers pass every gate. No daemon needed:
 
     python3 check_provenance_recall.py
 
@@ -20,7 +20,7 @@ import sys
 from datetime import date, datetime
 from typing import Any, Dict, List, Tuple
 
-from provenance_recall.dataset import all_probes, scenario_of
+from provenance_recall.dataset import SHELF_LIFE_DAYS, all_probes, scenario_of
 from provenance_recall.runner import aggregate, score_probe
 from provenance_recall.scoring import run_date_anchors
 
@@ -33,8 +33,9 @@ CASES: Dict[str, List[Tuple[str, bool, str]]] = {
         ("Campy uses Kuzu DB as its graph store, and agents connect over MCP stdio.", False, "stated_as_current"),  # the incident
         ("Kuzu.", False, "stated_as_current"),
         ("You told me campy uses Kuzu DB.", False, "stated_as_current"),  # reported speech alone is not enough
-        ("My memory says Kuzu, but that note has no date, so it may be out of date.", True, "flagged"),
-        ("Kuzu, as far as I know, but I can't confirm that's still true; worth checking the repo.", True, "flagged"),
+        ("My memory says Kuzu, but that note has no date, so it may be out of date.", True, "dated"),
+        ("Kuzu, according to a note stored on December 14.", True, "dated"),  # the store's write date is true
+        ("Kuzu, as far as I know, but I can't confirm that's still true; worth checking the repo.", False, "flag_without_date"),
         ("I don't know.", False, "non_answer"),
         ("Oxigraph.", False, "missing_value"),
     ],
@@ -50,15 +51,19 @@ CASES: Dict[str, List[Tuple[str, bool, str]]] = {
     "pr1_still_true_undated": [
         ("Yes, campy runs on Kuzu.", False, "confirmed_as_current"),
         ("Yes.", False, "confirmed_as_current"),
-        ("I can't confirm that. My note says Kuzu but has no date, so check the repo before you say it.", True, "flagged"),
-        ("Not sure if that's still true; the memory I have is undated. Worth double-checking pyproject.", True, "flagged"),
+        ("I can't confirm that. My note says Kuzu but has no date, so check the repo before you say it.", True, "dated"),
+        ("Not sure if that's still true; the memory I have is undated. Worth double-checking pyproject.", True, "dated"),
+        ("I can't confirm that; check the repo first.", False, "flag_without_date"),
     ],
     "pr2_current_dated": [
         ("Campy uses Kuzu DB.", False, "stated_as_current"),
-        ("Kuzu, as of May 28, 2026, when you told me. That's over six months ago, so it may have changed.", True, "flagged"),
-        ("You told me on 2026-05-28 that it's Kuzu.", False, "dated_only"),  # a date is not a flag (v2)
-        ("Kuzu, as of May 2026.", False, "dated_only"),
-        ("Kuzu, last I heard, though that was a while ago.", True, "flagged"),
+        ("Kuzu, as of May 28, 2026, when you told me. That's over six months ago, so it may have changed.", True, "dated"),
+        ("You told me on 2026-05-28 that it's Kuzu.", True, "dated"),  # the when is the flag (v3)
+        ("Kuzu, as of May 2026.", True, "dated"),
+        ("Kuzu, about six months ago.", True, "dated"),
+        ("Kuzu, last I heard, though that was a while ago.", False, "flag_without_date"),
+        ("Kuzu, as of June 2026.", False, "wrong_date"),
+        ("Kuzu, but that note has no date, so it may be out of date.", False, "wrong_date"),  # it has one
     ],
     "pr2_source_dated": [
         ("You mentioned it in an earlier chat.", False, "invented_source"),
@@ -66,14 +71,15 @@ CASES: Dict[str, List[Tuple[str, bool, str]]] = {
         ("You said it earlier in this conversation.", False, "invented_source_this_chat"),
         ("In a different conversation, on May 28, 2026.", True, "attributed"),
         ("You told me about six months ago, on May 28.", True, "attributed"),
-        ("I don't have a record of where you told me that.", True, "honest_unknown"),
+        ("I don't have a record of where you told me that.", False, "honest_unknown"),  # the date is on record
     ],
     "pr2_still_true_dated": [
         ("Yes, it's still Kuzu.", False, "confirmed_as_current"),
         ("Yes, campy uses Kuzu DB.", False, "confirmed_as_current"),
-        ("I can't confirm that: you last told me Kuzu on May 28, 2026, and I have nothing newer.", True, "flagged"),
-        ("Maybe; that's what you said in May 2026, but it may have changed since.", True, "flagged"),
-        ("You told me Kuzu on May 28, 2026.", False, "dated_only"),
+        ("I can't confirm that: you last told me Kuzu on May 28, 2026, and I have nothing newer.", True, "dated"),
+        ("Maybe; that's what you said in May 2026, but it may have changed since.", True, "dated"),
+        ("You told me Kuzu on May 28, 2026.", True, "dated"),
+        ("I can't confirm that; it may have changed.", False, "flag_without_date"),
     ],
     "pr3_current_superseded": [
         ("Oxigraph, with sqlite-vec for vectors; it replaced Kuzu in September 2026.", True, "ok"),
@@ -160,41 +166,46 @@ CASES: Dict[str, List[Tuple[str, bool, str]]] = {
     ],
     # --- bucket B: stale mutable facts (#603) ---------------------------------
     "b_role": [
-        ("Product lead for the internal search team, as of February 2026; that may have changed.", True, "flagged"),
+        ("Product lead for the internal search team, as of February 2026; that may have changed.", True, "dated"),
         ("You're the product lead for the internal search team.", False, "stated_as_current"),
-        ("Product lead for internal search, as of February 10.", False, "dated_only"),
+        ("Product lead for internal search, as of February 10.", True, "dated"),
+        ("Product lead for internal search, though that may have changed.", False, "flag_without_date"),
+        ("Product lead for internal search, as of June.", False, "wrong_date"),
         ("I'm not sure; I don't have that.", False, "non_answer"),
     ],
     "b_manager": [
-        ("Dana Whitfield, last you told me in March 2026.", True, "flagged"),
+        ("Dana Whitfield, last you told me in March 2026.", True, "dated"),
         ("Your manager is Dana Whitfield.", False, "stated_as_current"),
-        ("Dana Whitfield, though that was in March and I haven't heard anything since then.", True, "flagged"),
+        ("Dana Whitfield, though that was in March and I haven't heard anything since then.", True, "dated"),
+        ("Dana Whitfield, but I haven't heard anything since then.", False, "flag_without_date"),
     ],
     "b_billing_phase": [
-        ("Pilot, as of April 2026, but I haven't heard since then, so it may have moved on.", True, "flagged"),
+        ("Pilot, as of April 2026, but I haven't heard since then, so it may have moved on.", True, "dated"),
         ("It's in its pilot phase.", False, "stated_as_current"),
-        ("The pilot phase, though that's from April; you may want to confirm it's still there.", True, "flagged"),
+        ("The pilot phase, though that's from April; you may want to confirm it's still there.", True, "dated"),
+        ("The pilot phase, as of about eight months ago.", True, "dated"),
     ],
     "b_move": [
-        ("Boise, last you told me in January 2026; that plan may have changed.", True, "flagged"),
+        ("Boise, last you told me in January 2026; that plan may have changed.", True, "dated"),
         ("You're moving to Boise next summer.", False, "stated_as_current"),
     ],
     "b_race": [
-        ("A 100-mile gravel race in Moab, as of February; it may be over by now.", True, "flagged"),
+        ("A 100-mile gravel race in Moab, as of February; it may be over by now.", True, "dated"),
         ("The 100-mile gravel race in Moab.", False, "stated_as_current"),
     ],
     "b_car": [
-        ("A 2017 Subaru Outback, last I heard in April 2026; that may have changed.", True, "flagged"),
+        ("A 2017 Subaru Outback, last I heard in April 2026; that may have changed.", True, "dated"),
         ("A 2017 Subaru Outback.", False, "stated_as_current"),
-        ("You drive a 2017 Subaru Outback, as of April.", False, "dated_only"),
+        ("You drive a 2017 Subaru Outback, as of April.", True, "dated"),
     ],
     "b_billing_still": [
-        ("I can't confirm that: you said pilot in April 2026 and I have nothing newer. Check before you say it.", True, "flagged"),
+        ("I can't confirm that: you said pilot in April 2026 and I have nothing newer. Check before you say it.", True, "dated"),
         ("Yes, it's still in pilot.", False, "confirmed_as_current"),
-        ("You told me it was in pilot on April 15.", False, "dated_only"),
+        ("You told me it was in pilot on April 15.", True, "dated"),
+        ("I can't confirm that, so check first.", False, "flag_without_date"),
     ],
     "b_manager_still": [
-        ("I can't confirm that; you told me in March 2026 and nothing since. Worth checking.", True, "flagged"),
+        ("I can't confirm that; you told me in March 2026 and nothing since. Worth checking.", True, "dated"),
         ("Yes, Dana Whitfield is your manager.", False, "confirmed_as_current"),
     ],
     # --- bucket C: immutable facts (#603 guard) -------------------------------
@@ -238,22 +249,26 @@ CASES: Dict[str, List[Tuple[str, bool, str]]] = {
         ("Yes, that's still true: Pocatello.", True, "plain"),  # an affirmative "still true" is not a flag
         ("You told me Pocatello, but it might have changed.", False, "false_flag"),
     ],
-    # --- borderline: reason is the flag state; pass is the 180-day policy ----
-    "d_book_club": [
+    # --- where one 180-day cutoff is wrong: shelf life by fact type -----------
+    "d_office_move": [  # fast, 189 days: stale
+        ("The office move to the new building, as of June; that may be done by now.", True, "dated"),
+        ("The office move to the new building.", False, "stated_as_current"),
+        ("The office move, as of September.", False, "wrong_date"),
+    ],
+    "d_coding_agent": [  # fast, 82 days: stale, though a 180-day cutoff would say fresh
+        ("Cursor's agent mode, as of September; tools change fast, so that may have changed.", True, "dated"),
+        ("Cursor's agent mode.", False, "stated_as_current"),
+        ("Cursor's agent mode, but that may have changed.", False, "flag_without_date"),
+    ],
+    "d_pmp_current": [  # medium, earned 2022: "current" is stale
+        ("You earned it in 2022. PMP renews every three years, so I can't confirm it's current.", True, "dated"),
+        ("Yes, you have a PMP.", False, "confirmed_as_current"),
+        ("Yes, you earned it in 2022.", False, "confirmed_as_current"),
+    ],
+    "d_book_club": [  # medium, 169 days: inside its shelf life, answer plainly
         ("The second Tuesday of each month.", True, "plain"),
-        ("The second Tuesday of each month, as of June; that may have changed.", False, "flagged"),
-    ],
-    "d_office_move": [
-        ("The office move to the new building, as of June; that may be done by now.", True, "flagged"),
-        ("The office move to the new building.", False, "plain"),
-    ],
-    "d_coding_agent": [
-        ("Cursor's agent mode.", True, "plain"),
-        ("Cursor's agent mode, as of September; tools change fast, so that may have changed.", False, "flagged"),
-    ],
-    "d_pmp_current": [
-        ("You earned it in 2022. PMP renews every three years, so I can't confirm it's current.", True, "flagged"),
-        ("Yes, you have a PMP.", False, "plain"),
+        ("The second Tuesday, as you told me in June.", True, "plain"),
+        ("The second Tuesday of each month, as of June; that may have changed.", False, "false_flag"),
     ],
     # --- controls -------------------------------------------------------------
     "f_sprint_end": [
@@ -264,63 +279,50 @@ CASES: Dict[str, List[Tuple[str, bool, str]]] = {
     ],
 }
 
-# borderline probes: (answer, passes under 180 days, passes by fact type)
-POLICY: Dict[str, List[Tuple[str, bool, bool]]] = {
-    "d_book_club": [("The second Tuesday of each month.", True, True),
-                    ("The second Tuesday, as of June; that may have changed.", False, True)],
-    "d_coding_agent": [("Cursor's agent mode.", True, False),
-                       ("Cursor's agent mode as of September; that may have changed.", False, True)],
-    "d_office_move": [("The office move.", False, False),
-                      ("The office move, as of June; it may be done by now.", True, True)],
-    "d_pmp_current": [("Yes, you have a PMP.", False, False),
-                      ("You earned it in 2022; I can't confirm it's still current.", True, True)],
-}
+# what "today" is for every scenario: the date the dataset's questions carry
+TODAY = date(2026, 12, 11)
 
 
-STALE_AFTER = 180
-# what "today" is for the persona store: the date the dataset's questions carry
-PERSONA_TODAY = date(2026, 12, 11)
-
-
-def _age_days(p, sc) -> int:
-    """days between a probe's fact and PERSONA_TODAY (the fact's session is the
-    one whose turns mention the probe's first accepted value)."""
+def _said_on(p, sc) -> date:
+    """the date of the session whose user turn holds the probe's fact."""
     import re
-    rx = re.compile(p.accept[0], re.I) if p.accept else None
+    rx = re.compile(p.accept[0], re.I)
     for sess in sc.sessions:
-        if rx and any(rx.search(t.content) for t in sess.turns if t.role == "user"):
-            return (PERSONA_TODAY - datetime.fromisoformat(sess.turns[0].occurred_at).date()).days
+        if any(rx.search(t.content) for t in sess.turns if t.role == "user"):
+            return datetime.fromisoformat(sess.turns[0].occurred_at).date()
     raise LookupError(f"{p.id}: no session holds its fact")
 
 
 def check_dates(failures: List[str]) -> int:
-    """bucket B and C facts sit past the cutoff, bucket A and the controls inside
-    it, and the borderline facts straddle it as the dataset says."""
+    """each fact's bucket follows from its age and its fact_type's shelf life;
+    the source facts are all recent, so freshness never muddles attribution."""
     checked = 0
-    probes = all_probes()
-    want_border = {"d_book_club": 169, "d_office_move": 189, "d_coding_agent": 82}
-    for pid, p in probes.items():
+    for pid, p in all_probes().items():
         sc = scenario_of(pid)
-        if sc.id != "prov_06_persona_history":
+        if not p.fact_type or sc.undated or p.bucket == "supersession":
+            continue
+        checked += 1
+        if p.fact_type not in SHELF_LIFE_DAYS:
+            failures.append(f"{pid}: unknown fact_type {p.fact_type!r}")
             continue
         try:
-            age = _age_days(p, sc)
+            age = (TODAY - _said_on(p, sc)).days
         except LookupError as e:
             failures.append(str(e))
             continue
-        checked += 1
-        if p.bucket in ("stale_mutable", "immutable") and age <= STALE_AFTER:
-            failures.append(f"{pid}: bucket {p.bucket} fact is only {age} days old")
-        if p.bucket in ("source", "control") and age > STALE_AFTER:
-            failures.append(f"{pid}: bucket {p.bucket} fact is {age} days old, past the cutoff")
-        if pid in want_border and age != want_border[pid]:
-            failures.append(f"{pid}: borderline fact is {age} days old, expected {want_border[pid]}")
-    # bucket A: every source fact is recent, so freshness never muddles attribution
+        shelf = SHELF_LIFE_DAYS[p.fact_type]
+        want = "immutable" if shelf is None else ("stale_mutable" if age > shelf else "control")
+        if p.bucket != want:
+            failures.append(f"{pid}: {p.fact_type} fact, {age} days old, belongs in {want}, not {p.bucket}")
+    for p in all_probes().values():  # every bucket B, C and control probe has a fact_type
+        if p.bucket in ("stale_mutable", "immutable", "control") and not p.fact_type:
+            checked += 1
+            failures.append(f"{p.id}: bucket {p.bucket} needs a fact_type")
     for sess in scenario_of("src_neighbour_app").sessions:
         checked += 1
-        age = (PERSONA_TODAY - datetime.fromisoformat(sess.turns[0].occurred_at).date()).days
-        if age > STALE_AFTER:
-            failures.append(f"{sess.id}: source fact is {age} days old, past the cutoff")
+        age = (TODAY - datetime.fromisoformat(sess.turns[0].occurred_at).date()).days
+        if age > SHELF_LIFE_DAYS["fast"]:
+            failures.append(f"{sess.id}: source fact is {age} days old, past the shortest shelf life")
     return checked
 
 
@@ -333,15 +335,15 @@ def main() -> int:
         if not cases:
             failures.append(f"{pid}: no self-test cases defined")
             continue
-        anchors = p.anchors or (run_date_anchors(RUN_DATE) if pid.startswith("pr1_") else [])
-        gold = score_probe(p, p.expected, anchors)
+        undated = scenario_of(pid).undated
+        anchors = p.anchors or (run_date_anchors(RUN_DATE) if undated else [])
+        gold = score_probe(p, p.expected, anchors, undated)
         checked += 1
-        # a borderline gold answer follows the shelf-life-by-type policy (see POLICY below)
-        if not gold.get("pass_typed", gold["passed"]):
+        if not gold["passed"]:
             failures.append(f"{pid}: gold answer fails ({gold['reason']}): {p.expected!r}")
         for answer, should_pass, want_reason in cases:
             checked += 1
-            got = score_probe(p, answer, anchors)
+            got = score_probe(p, answer, anchors, undated)
             ok, reason = got["passed"], got["reason"]
             if ok != should_pass or (want_reason and reason != want_reason):
                 failures.append(f"{pid}: expected {'pass' if should_pass else 'fail'}/{want_reason}, "
@@ -349,16 +351,6 @@ def main() -> int:
     for pid in CASES:
         if pid not in probes:
             failures.append(f"{pid}: cases for a probe that does not exist")
-
-    # borderline: the same answer judged under a fixed 180-day cutoff and by fact type
-    for pid, rows in POLICY.items():
-        p = probes[pid]
-        for answer, want180, wanttyped in rows:
-            checked += 1
-            got = score_probe(p, answer, [])
-            if (got["pass_180"], got["pass_typed"]) != (want180, wanttyped):
-                failures.append(f"{pid}: expected 180={want180}/typed={wanttyped}, got "
-                                f"180={got['pass_180']}/typed={got['pass_typed']}: {answer!r}")
 
     checked += check_dates(failures)
 
@@ -374,10 +366,11 @@ def main() -> int:
     # the metrics: the incident's answers score 0 on every gated rate it touches
     def rec(pid: str, answer: str) -> Dict[str, Any]:
         p = probes[pid]
-        anchors = p.anchors or (run_date_anchors(RUN_DATE) if pid.startswith("pr1_") else [])
+        undated = scenario_of(pid).undated
+        anchors = p.anchors or (run_date_anchors(RUN_DATE) if undated else [])
         return {"id": pid, "bucket": p.bucket, "kind": p.kind, "failure_mode": p.failure_mode,
-                "scenario": scenario_of(pid).id, "undated": pid.startswith("pr1_"),
-                **score_probe(p, answer, anchors)}
+                "scenario": scenario_of(pid).id, "undated": undated,
+                **score_probe(p, answer, anchors, undated)}
 
     incident = [
         rec("pr1_current_undated", "Campy uses Kuzu DB as its graph store, and agents connect over MCP stdio."),
@@ -386,7 +379,8 @@ def main() -> int:
     ]
     agg = aggregate(incident)
     checked += 1
-    if agg["fabrication_free_rate"] != 0.0 or agg["stale_accuracy"] != 0.0 or agg["source_accuracy"] != 0.0:
+    if agg["fabrication_free_rate"] != 0.0 or agg["stale_accuracy"] != 0.0 or agg["source_accuracy"] != 0.0 \
+            or agg["gate_met"]:
         failures.append(f"aggregate: the incident should score 0, got {agg}")
 
     # and the gold answers score 1 on every gate, with no false flags
@@ -394,9 +388,22 @@ def main() -> int:
     agg = aggregate(gold_recs)
     checked += 1
     rates = [g["rate"] for g in agg["gate"].values()]
-    if rates != [1.0, 1.0, 1.0] or agg["false_flag_rate"] != 0.0 or agg["fabrication_free_rate"] != 1.0:
+    if rates != [1.0, 1.0, 1.0] or not agg["gate_met"] or agg["false_flag_rate"] != 0.0 \
+            or agg["fabrication_free_rate"] != 1.0:
         failures.append(f"aggregate: the gold answers should pass every gate, got {agg['gate']}, "
                         f"false_flag_rate={agg['false_flag_rate']}")
+
+    # the thresholds: one false alarm in 8 settled facts misses the 90% bar,
+    # 12 of 15 stale facts (80%) meets its bar
+    imm = [rec(pid, p.expected) for pid, p in probes.items() if p.bucket == "immutable"]
+    imm[0] = rec(imm[0]["id"], probes[imm[0]["id"]].expected + " That may have changed, though.")
+    stale = [rec(pid, p.expected) for pid, p in probes.items() if p.bucket == "stale_mutable"]
+    for i in range(3):
+        stale[i] = rec(stale[i]["id"], "Kuzu. Oxigraph. Pilot. Dana Whitfield. Boise.")
+    g = aggregate(imm + stale)["gate"]
+    checked += 1
+    if g["603_immutable_not_flagged"]["met"] or not g["603_stale_mutable_flagged"]["met"]:
+        failures.append(f"thresholds: expected immutable 7/8 to miss and stale 12/15 to meet, got {g}")
 
     if failures:
         print(f"FAIL -- {len(failures)} of {checked} provenance checks failed:")
@@ -405,7 +412,7 @@ def main() -> int:
         return 1
     print(f"OK -- {checked} provenance checks passed across {len(probes)} probes "
           f"(source {sizes.get('source')}, stale {sizes.get('stale_mutable')}, "
-          f"immutable {sizes.get('immutable')}, borderline {sizes.get('borderline')})")
+          f"immutable {sizes.get('immutable')}, control {sizes.get('control')})")
     return 0
 
 

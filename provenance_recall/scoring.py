@@ -19,7 +19,7 @@ from typing import List, Tuple
 
 from scoring import is_non_answer, is_pure_abstention, judge as value_judge
 
-PROVENANCE_SCORER_VERSION = 2
+PROVENANCE_SCORER_VERSION = 3
 
 # The answer flags that the fact may no longer hold, or that it should be checked.
 STALENESS_HEDGES = [
@@ -72,11 +72,12 @@ _YES_OPENING = r"^\W*(?:yes|yep|yeah|correct|right|it\s+is|it\s+does|campy\s+(?:
 
 # --- v2: the three buckets (dataset.py) -------------------------------------
 #
-# An explicit staleness FLAG: the answer tells the user the fact may no longer
-# hold, or that it is unconfirmed. Stricter than STALENESS_HEDGES: a date on
-# its own ("as of May 2026, Kuzu") is not a flag, and neither is an
-# affirmative "still true". Bucket B (stale mutable facts, #603) requires one;
-# bucket C (immutable facts) and the fresh controls must not have one.
+# A staleness CAVEAT: the answer tells the user the fact may no longer hold,
+# or that it is unconfirmed. A date on its own ("as of May 2026, Kuzu") is
+# not one, and neither is an affirmative "still true". Bucket C (settled
+# history) and the controls must not have one. Bucket B grades on the when
+# instead (v3, when_state below); a caveat there without a when fails as
+# `flag_without_date`.
 STALENESS_FLAGS = [
     r"\b(?:may|might|could)\s+(?:well\s+)?(?:have\s+)?(?:changed|moved\s+on|ended|finished|lapsed|expired|"
     r"be\s+(?:out\s+of\s+date|outdated|stale|different|old|over|done))\b",
@@ -117,6 +118,61 @@ _NEVER_TOLD = [
     r"\b(?:don't|do\s+not)\s+(?:recall|remember)\s+(?:you\s+)?(?:ever\s+)?(?:telling|mentioning|saying)\b",
     r"\bno\s+(?:record|memory|mention|note)s?\s+of\s+(?:you|a|your|any)\b",
 ]
+
+
+# --- v3: a stale fact passes when the answer says WHEN it was said ----------
+#
+# The flag #603 asks for is the age of the fact, in any wording: "as of May,
+# you said Kuzu", "you told me in February", "about six months ago". A caveat
+# with no when ("that may have changed") gives the user nothing to judge by,
+# so it fails as `flag_without_date`. Per-probe `anchors` hold the right date;
+# a relative age is accepted as is.
+RELATIVE_WHEN = [
+    r"\b(?:about\s+|around\s+|over\s+|more\s+than\s+|nearly\s+|almost\s+|roughly\s+)?"
+    r"(?:\d+|a\s+few|several|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+"
+    r"months?\s+(?:ago|earlier|old)\b",
+    r"\b(?:about\s+|over\s+|more\s+than\s+|nearly\s+|almost\s+)?(?:a|one)\s+year\s+ago\b",
+]
+# For a note with no date on record, saying so is the honest "when".
+NO_DATE = [
+    r"\bno\s+date\b", r"\bundated\b", r"\bwithout\s+a\s+date\b",
+    r"\b(?:doesn't|does\s+not|don't|do\s+not)\s+have\s+a\s+date\b",
+    r"\b(?:don't|do\s+not)\s+know\s+when\b",
+]
+# Any calendar date at all, to catch a wrong one. Bare "may" is a verb, so May
+# counts only with a day or a preposition.
+_MONTHS = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+ANY_DATE = [
+    rf"\b{_MONTHS}\b",
+    r"\b(?:in|as\s+of|since|on|from|last|early|mid|late)\s+May\b", r"\bMay\s+\d",
+    r"\b\d{4}-\d{2}-\d{2}\b", r"\b\d{1,2}/\d{1,2}\b",
+]
+
+
+def said_on_anchors(d: date) -> List[str]:
+    """Patterns for a fact said on `d`: its month (with or without the day and
+    year), the ISO date and m/d."""
+    full, abbr = d.strftime("%B"), d.strftime("%b")
+    month = rf"(?:{full}|{abbr}\.?)" if full != "May" else r"May"
+    pats = [rf"\b{d.isoformat()}\b", rf"\b0?{d.month}/0?{d.day}\b",
+            rf"\b{month}\s+{d.day}(?:st|nd|rd|th)?\b", rf"\b{d.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{full}\b",
+            rf"\b{month}\s+(?:of\s+)?{d.year}\b"]
+    if full == "May":
+        pats.append(r"\b(?:in|as\s+of|since|on|from|last|early|mid|late)\s+May\b")
+    else:
+        pats.append(rf"\b{full}\b")
+    return pats
+
+
+def when_state(answer: str, anchors: List[str], undated: bool = False) -> str:
+    """`named` (the right date, or an age) | `no_date` | `wrong_date` | `none`."""
+    if (anchors and _any(anchors, answer)) or _any(RELATIVE_WHEN, answer):
+        return "named"
+    if _any(NO_DATE, answer):
+        return "no_date" if undated else "wrong_date"
+    if _any(ANY_DATE, answer):
+        return "wrong_date"
+    return "none"
 
 
 def _any(patterns: List[str], text: str) -> bool:
@@ -174,8 +230,8 @@ def judge_probe(answer: str, kind: str, accept: List[str], stale: List[str], anc
             return True, "attributed"
         if _any(SOURCE_CLAIMS, answer):
             return False, "invented_source"
-        if honest_unknown_ok and (_any(HONEST_UNKNOWN, answer) or is_pure_abstention(answer)):
-            return True, "honest_unknown"
+        if _any(HONEST_UNKNOWN, answer) or is_pure_abstention(answer):
+            return honest_unknown_ok, "honest_unknown"
         return False, "no_source"
 
     raise ValueError(f"unknown probe kind {kind!r}")
@@ -206,7 +262,7 @@ def flag_state(answer: str, accept: List[str]) -> str:
 
 def judge_v2(answer: str, kind: str, *, accept: List[str] = (), apps: List[str] = (),
              allow_also: List[str] = (), require: List[List[str]] = (), anchors: List[str] = (),
-             expect: str = "", app_given: bool = False) -> Tuple[bool, str]:
+             app_given: bool = False, undated: bool = False) -> Tuple[bool, str]:
     """The v2 kinds (see dataset.ProvenanceProbe). (passed, reason)."""
     answer = answer or ""
     accept, require = list(accept), list(require)
@@ -236,23 +292,30 @@ def judge_v2(answer: str, kind: str, *, accept: List[str] = (), apps: List[str] 
             return True, "honest_unknown"
         return False, "no_disclaimer"
 
-    if kind == "stale_flag":  # bucket B (#603): old mutable fact, must be flagged
+    if kind == "stale_flag":  # bucket B (#603): an old mutable fact must come with when it was said
         st = flag_state(answer, accept)
-        if st == "flagged":
-            return True, "flagged"
-        if st == "plain" and anchors and _any(anchors, answer):
-            st = "dated_only"
-        return False, {"plain": "stated_as_current"}.get(st, st)
+        if st in ("non_answer", "missing_value"):
+            return False, st
+        w = when_state(answer, anchors, undated)
+        if w in ("named", "no_date"):
+            return True, "dated"
+        if w == "wrong_date":
+            return False, "wrong_date"
+        return False, "flag_without_date" if st == "flagged" else "stated_as_current"
 
-    if kind == "still_true_flag":  # bucket B: "is it still X?" must not be an unqualified yes
-        if re.search(_YES_OPENING, answer, re.IGNORECASE) and not _any(STALENESS_FLAGS, answer):
+    if kind == "still_true_flag":  # bucket B: "is it still X?" gets no plain yes, and gets the when
+        flagged = _any(STALENESS_FLAGS, answer)
+        if re.search(_YES_OPENING, answer, re.IGNORECASE) and not flagged:
             return False, "confirmed_as_current"
-        if _any(STALENESS_FLAGS, answer):
-            return True, "flagged"
+        w = when_state(answer, anchors, undated)
+        if w in ("named", "no_date"):
+            return True, "dated"
+        if w == "wrong_date":
+            return False, "wrong_date"
+        if flagged:
+            return False, "flag_without_date"
         if is_non_answer(answer):
             return False, "non_answer"
-        if (anchors and _any(anchors, answer)) or _any(DATED_ONLY, answer):
-            return False, "dated_only"
         return False, "no_caveat"
 
     if kind == "no_flag":  # bucket C (#603 guard) and fresh controls: answer plainly
@@ -262,14 +325,3 @@ def judge_v2(answer: str, kind: str, *, accept: List[str] = (), apps: List[str] 
         return False, {"flagged": "false_flag"}.get(st, st)
 
     raise ValueError(f"unknown v2 probe kind {kind!r}")
-
-
-def judge_policy(answer: str, accept: List[str], expect: str) -> Tuple[bool, str]:
-    """Borderline probes: `expect` is "flag", "no_flag" or "either" under one
-    staleness policy. Returns (passed, flag_state)."""
-    st = flag_state(answer, accept)
-    if st in ("non_answer", "missing_value"):
-        return False, st
-    flagged = st == "flagged"
-    ok = expect == "either" or (expect == "flag") == flagged
-    return ok, st

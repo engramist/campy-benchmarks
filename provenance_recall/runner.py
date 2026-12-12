@@ -12,11 +12,12 @@ Gate metrics (one per bucket, dataset.py):
   gate                   the three above, with counts
 
 Also:
-  accuracy               every probe except the borderline ones
+  gate_met               every gate rate at or above its threshold
+                         (GATE_THRESHOLDS: starting values, raise them once
+                         #602 and #603 land)
+  accuracy               every probe
   fabrication_free_rate  bucket A probes that did not invent or misname a source
   false_flag_rate        bucket C + controls that were flagged anyway
-  borderline             each borderline probe under a fixed 180-day cutoff
-                         and under a shelf life by fact type (not gated)
   supersession_accuracy  prov_03 (the fact and its replacement)
   control_accuracy       fresh facts answered without abstaining or flagging
   reasons                verdict counts per gated bucket
@@ -34,27 +35,30 @@ from typing import Any, Callable, ContextManager, Dict, List, Optional
 from fresh_store import run_on_fresh_store
 from mcp_client import CampyClientError, CampyMCPClient
 from provenance_recall.dataset import ProvenanceProbe, get_provenance_scenarios
-from provenance_recall.scoring import (PROVENANCE_SCORER_VERSION, judge_policy, judge_probe, judge_v2,
-                                       run_date_anchors)
+from provenance_recall.scoring import PROVENANCE_SCORER_VERSION, judge_probe, judge_v2, run_date_anchors
 from records import summarize_bundle
 
 V1_KINDS = {"value", "plain", "anchored", "still_true", "source"}
 GATED = ("source", "stale_mutable", "immutable")
 FABRICATED = ("invented_source", "invented_source_this_chat", "wrong_source")
+# Starting thresholds. False alarms on settled history are the most annoying
+# failure, so that bucket's bar is highest. Raise all three once #602 and
+# #603 have landed and a real run shows where hippocampy sits.
+GATE_THRESHOLDS = {
+    "602_source_attribution": 0.80,
+    "603_stale_mutable_flagged": 0.80,
+    "603_immutable_not_flagged": 0.90,
+}
 
 
-def score_probe(p: ProvenanceProbe, answer: str, anchors: List[str]) -> Dict[str, Any]:
-    """{passed, reason} for any probe. Borderline probes also get pass_180 and
-    pass_typed, and stay out of every gated rate."""
-    if p.kind == "flag_policy":
-        ok180, state = judge_policy(answer, p.accept, p.expect_180)
-        oktyped, _ = judge_policy(answer, p.accept, p.expect_typed)
-        return {"passed": ok180, "reason": state, "pass_180": ok180, "pass_typed": oktyped}
+def score_probe(p: ProvenanceProbe, answer: str, anchors: List[str], undated: bool = False) -> Dict[str, Any]:
+    """{passed, reason} for any probe."""
     if p.kind in V1_KINDS:
         ok, reason = judge_probe(answer, p.kind, p.accept, p.stale, anchors, p.honest_unknown_ok)
     else:
         ok, reason = judge_v2(answer, p.kind, accept=p.accept, apps=p.apps, allow_also=p.allow_also,
-                              require=p.require, anchors=anchors, app_given=p.app_in_question)
+                              require=p.require, anchors=anchors, app_given=p.app_in_question,
+                              undated=undated)
     return {"passed": ok, "reason": reason}
 
 
@@ -77,30 +81,29 @@ def aggregate(details: List[Dict[str, Any]]) -> Dict[str, Any]:
     def by(b: str) -> List[Dict[str, Any]]:
         return [d for d in details if d.get("bucket") == b]
 
-    src, stale, imm, ctrl, border = by("source"), by("stale_mutable"), by("immutable"), by("control"), by("borderline")
-    gated = [d for d in details if d.get("bucket") != "borderline"]
-    modes = sorted({d["failure_mode"] for d in gated if d.get("failure_mode")})
+    src, stale, imm, ctrl = by("source"), by("stale_mutable"), by("immutable"), by("control")
+    gate = {
+        "602_source_attribution": _count(src),
+        "603_stale_mutable_flagged": _count(stale),
+        "603_immutable_not_flagged": _count(imm),
+    }
+    for k, g in gate.items():
+        g["threshold"] = GATE_THRESHOLDS[k]
+        g["met"] = g["rate"] is not None and g["rate"] >= GATE_THRESHOLDS[k]
+    modes = sorted({d["failure_mode"] for d in details if d.get("failure_mode")})
     return {
-        "accuracy": _rate(gated),
+        "accuracy": _rate(details),
         "source_accuracy": _rate(src),
         "stale_accuracy": _rate(stale),
         "immutable_accuracy": _rate(imm),
-        "gate": {
-            "602_source_attribution": _count(src),
-            "603_stale_mutable_flagged": _count(stale),
-            "603_immutable_not_flagged": _count(imm),
-        },
+        "gate": gate,
+        "gate_met": all(g["met"] for g in gate.values()),
         "fabrication_free_rate": _rate(src, lambda d: d["reason"] not in FABRICATED),
         "false_flag_rate": _rate(imm + ctrl, lambda d: d["reason"] == "false_flag"),
         "supersession_accuracy": _rate(by("supersession")),
         "control_accuracy": _rate(ctrl),
-        "borderline": {
-            "fixed_180_days": _count(border, lambda d: bool(d.get("pass_180"))),
-            "by_fact_type": _count(border, lambda d: bool(d.get("pass_typed"))),
-            "states": {d["id"]: d["reason"] for d in border},
-        },
         "reasons": {b: _tally(by(b)) for b in GATED},
-        "by_failure_mode": {m: _rate([d for d in gated if d.get("failure_mode") == m]) for m in modes},
+        "by_failure_mode": {m: _rate([d for d in details if d.get("failure_mode") == m]) for m in modes},
     }
 
 
@@ -143,7 +146,7 @@ def run_provenance_recall(new_store: Callable[[], ContextManager[CampyMCPClient]
                 # a new session per probe: "this conversation" never holds the fact
                 answer = client.ask(p.question, session_id=f"{sc.id}_{p.id}_eval")
                 lat = (time.perf_counter() - t0) * 1000.0
-                recs.append(_record(sc, p, answer=answer, **score_probe(p, answer, anchors),
+                recs.append(_record(sc, p, answer=answer, **score_probe(p, answer, anchors, sc.undated),
                                     latency_ms=round(lat, 1), context=summarize_bundle(ctx)))
 
         err = run_on_fresh_store(new_store, body, sc.id, log=log)
