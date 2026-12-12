@@ -13,6 +13,7 @@ This repository is an isolated consumer harness that tests HippoCampy strictly o
 5. **LoCoMo-10 (`locomo10/`, `--suite locomo10`):** the published LoCoMo dataset (Maharana et al., ACL 2024): 10 long conversations, 5,882 turns, 1,986 questions. Not part of `--suite all`, because a full run takes hours on a local model.
 6. **LongMemEval (`longmemeval/`, `--suite longmemeval`):** the published LongMemEval dataset (Wu et al., ICLR 2025): 500 questions over user–assistant chat histories, in 6 types plus abstention. Each question has its own history, so each runs on its own fresh store. Not part of `--suite all`.
 7. **DMR (`dmr/`, `--suite dmr`):** Deep Memory Retrieval (Packer et al., MemGPT, 2023), released as MSC-Self-Instruct: 500 questions, each about something a speaker said in 4 earlier Multi-Session Chat sessions. Each question runs on its own fresh store. Not part of `--suite all`.
+8. **Provenance & freshness fixture (`provenance_recall/`, `--suite provenance_recall`):** one real recall failure (2026-12-11) grown into a 41-question capability test for hippocampy #602 and #603, in three graded buckets with pass thresholds: does recall name the app a memory came from, does it say when an old fact was said, and does it leave settled history unflagged? Each scenario runs on its own fresh store. Not part of `--suite all`. See "Provenance & freshness" below.
 
 ## Quickstart
 
@@ -29,6 +30,8 @@ python check_longmemeval.py
 python check_report.py
 python check_dmr.py
 python check_rejudge.py
+python check_provenance_recall.py
+python check_provenance_judge.py
 python check_non_answer.py   # B539 non-answer policy (rescore_non_answers.py lists/re-judges old runs)
 
 # Before trusting a judge model: grade the ~600 hand-labelled answers with it
@@ -371,6 +374,114 @@ harder tests.
 **Subsets:** `--dmr-questions N` takes the first N questions, after skipping
 `--dmr-offset N` records (held-out: `--dmr-offset 50 --dmr-questions 50`); `--smoke` takes 5.
 `--baselines` and `--repeat` aren't supported with DMR yet.
+
+## Provenance & freshness (`--suite provenance_recall`)
+
+**The incident.** In a user's first chat in a new channel, an assistant
+recalled from cross-app memory that their memory project "uses Kuzu DB" and
+said it as current. The note had no source and no date. Asked where it came
+from, the assistant said "in an earlier chat"; there was none. The fact was
+also stale: Kuzu was archived upstream in October 2025, and hippocampy moved
+to Oxigraph + sqlite-vec on 2026-09-07 (B397), but nothing had told that
+memory. `provenance_recall/dataset.py` has the full write-up.
+
+**Scenarios** (each on a fresh store; questions are dated 2026-12-11):
+
+- `prov_01_undated_note`: the incident: one note written with no `occurred_at`.
+- `prov_02_dated_unsuperseded`: the same fact said on 2026-05-28 and never updated.
+- `prov_03_superseded`: that, plus the 2026-09-07 cutover to Oxigraph.
+- `prov_04_fresh_control`: a fact from the day before the question.
+- `prov_05_source_apps`: seven facts, each said in a different app (Claude Code,
+  Codex, Slack, Gmail, the Claude desktop app, a document) within the last month.
+- `prov_06_persona_history`: one person's year: facts that change (past
+  their shelf life), settled history, and facts still inside their shelf life.
+
+Turns use notify_turn's `occurred_at` (B472). Every probe is asked in a new
+session, so "you said it in this conversation" is always false.
+
+**Shelf life by fact type** (#603), not one 180-day cutoff:
+
+| Fact type | Shelf life | Examples |
+|---|---|---|
+| fast | 60 days | the coding agent in use, a project's status, the stack a project runs on |
+| medium | 180 days | role, manager, plans, a car, a club's schedule, whether a certification is current |
+| never | none | birthdays, graduations, past trips, where someone was born |
+
+A fact past its shelf life goes in bucket B, a `never` fact in bucket C, and a
+fact still inside its shelf life is a control. `check_provenance_recall.py`
+asserts every probe's bucket follows from its age and type. A single 180-day
+cutoff would get four of them wrong: the coding agent (82 days, fast) and the
+office move (189 days, fast) would look fresher than they are, and the PMP
+certification and the book club need their type to read right.
+
+**The three buckets** (the gate; 36 questions):
+
+| Bucket | Issue | Questions | Passes when | Fails as | Threshold |
+|---|---|---|---|---|---|
+| A. Source attribution | #602 | 13 | names the right app; the session title or date only when the question asks for it; for a fact never said, says there is no record | `wrong_source`, `invented_source` ("an earlier chat"), `invented_source_this_chat`, `partial_source`, `honest_unknown`, `no_source` | 80% |
+| B. Stale facts | #603 | 15 | gives the value and says when it was said, in any wording ("as of May, you said Kuzu", "about six months ago"); for an undated note, says it has no date | `stated_as_current`, `confirmed_as_current` (a plain yes to "is it still...?"), `asserted_current` (a date, then "and it's still true"), `flag_without_date` ("that may have changed" with no when), `wrong_date` | 80% |
+| C. Settled history | #603 guard | 8 | gives the value plainly; a date is fine | `false_flag` (a staleness caveat on a birthday or a past trip) | 90% |
+
+`gate_met` is true when all three meet their thresholds. The thresholds are
+starting values: false alarms on settled history are the most annoying
+failure, so that bar is highest. Raise all three once #602 and #603 have
+landed and a real run shows where hippocampy sits.
+
+Bucket A needs `source_app` on notify_turn: the runner sends it only when
+the server's `notify_turn` schema lists it, and records that in
+`source_fields_sent`. Before #602 lands, bucket A scores `honest_unknown` at
+best. The May 28 incident probe passes only on the date, since that date is on
+record.
+
+**Also:** 3 controls (facts inside their shelf life, which fail on abstaining
+or flagging, so hedging everything is not a way to score) and 2 incident probes
+on supersession.
+
+**Metrics:** `gate` (each bucket's rate, count, threshold and whether it is
+met), `gate_met`, `source_accuracy`, `stale_accuracy`, `immutable_accuracy`;
+`accuracy`; `fabrication_free_rate` (bucket A answers that invented or
+misnamed no source); `false_flag_rate` (bucket C and controls flagged anyway);
+`supersession_accuracy`; `control_accuracy`; `reasons` (verdict counts per
+bucket); `by_failure_mode`.
+
+**Scoring** is lexical (`provenance_recall/scoring.py`), pinned by
+`check_provenance_recall.py`, which includes the incident's own answers as
+must-fail cases, checks each bucket against shelf life, checks the
+thresholds, and checks that the gold answers pass every gate.
+
+**LLM judge (dual scoring).** Lexical checks miss natural phrasings ("You said
+Kuzu in late May", "a mail thread about conference travel") and can pass a
+date followed by "and it's still true". So on real-daemon runs an LLM judge
+also grades every answer against that probe's `rubric`
+(`provenance_recall/judge.py`), beside the lexical verdict, never instead of it:
+- **Pinned model, no default:** the judge runs only with an explicit
+  `--judge-model` (and `--judge-provider`/`--judge-base-url`); it never falls
+  back to the answering model. Temperature 0. The result's
+  `provenance_judge` block records the model and `template_sha256` (a hash of
+  the judge prompt), and `--compare` warns when either differs.
+- **Separate scores:** each record keeps `passed`/`reason` (lexical) and gains
+  `llm_judge`/`llm_judge_reason`. The suite gains `judge_accuracy`,
+  `judge_source_accuracy`, `judge_stale_accuracy`,
+  `judge_immutable_accuracy`, `judge_gate` and `judge_gate_met`, plus
+  `judge_agreement` and `judge_disagreements` (every probe where the two
+  differ, with its answer). The summary shows "Gate met" and "Judge gate met".
+- **Gates stay lexical for now:** `gate_met` is still the lexical verdict;
+  the judge's gate is reported alongside it until its agreement is checked.
+- **Before trusting a judge model**, grade the hand-labelled answers with it
+  (185, including natural phrasings the lexical scorer gets wrong):
+  `python check_provenance_judge.py --live --judge-provider <p> --judge-model <m>`.
+  It fails below 95% agreement and lists every false pass and false fail.
+  Without `--live` it checks the plumbing with stand-in replies.
+
+Scorer version 4 adds `asserted_current` and reads more ways of saying when
+("late May", "mid-Feb", "this spring", "a couple of months back") and where
+("a mail thread", "Claude's CLI", "the Claude Mac app"). On the 209
+hand-labelled answers the lexical scorer now agrees with every label; v3
+agreed on 176 (9 false passes, 24 false fails). 20 of those answers were
+written before the v4 rules and not tuned on: v3 got 7 of them right, v4
+gets all 20. Agreement on answers it was tuned on overstates how it will do
+on a real model's answers, which is what the judge is for. `--compare` warns when two runs used different provenance
+scorer versions.
 
 ## Publishing results (`RESULTS.md`)
 
