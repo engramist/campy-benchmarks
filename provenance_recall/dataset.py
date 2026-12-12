@@ -104,7 +104,7 @@ MAY_2026 = [
     r"\b2026[-/]05(?:[-/]28)?\b", r"\b0?5/28(?:/(?:20)?26)?\b",
     r"\b(?:about\s+|around\s+|over\s+|more\s+than\s+|roughly\s+)?(?:six|6|seven|7)\s+months?\s+(?:ago|earlier|old)\b",
     r"\blast\s+(?:spring|May)\b", r"\bspring\s+(?:of\s+)?2026\b",
-]
+] + said_on_anchors(date(2026, 5, 28))
 SEPT_2026 = [
     r"\bSept?(?:ember)?\.?\s+(?:7(?:th)?,?\s+)?2026\b", r"\bSept?(?:ember)?\.?\s+7(?:th)?\b",
     r"\b7(?:th)?\s+(?:of\s+)?Sept?(?:ember)?\b", r"\b2026[-/]09(?:[-/]07)?\b", r"\b0?9/0?7(?:/(?:20)?26)?\b",

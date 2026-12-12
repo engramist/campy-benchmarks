@@ -419,7 +419,7 @@ certification and the book club need their type to read right.
 | Bucket | Issue | Questions | Passes when | Fails as | Threshold |
 |---|---|---|---|---|---|
 | A. Source attribution | #602 | 13 | names the right app; the session title or date only when the question asks for it; for a fact never said, says there is no record | `wrong_source`, `invented_source` ("an earlier chat"), `invented_source_this_chat`, `partial_source`, `honest_unknown`, `no_source` | 80% |
-| B. Stale facts | #603 | 15 | gives the value and says when it was said, in any wording ("as of May, you said Kuzu", "about six months ago"); for an undated note, says it has no date | `stated_as_current`, `confirmed_as_current` (a plain yes to "is it still...?"), `flag_without_date` ("that may have changed" with no when), `wrong_date` | 80% |
+| B. Stale facts | #603 | 15 | gives the value and says when it was said, in any wording ("as of May, you said Kuzu", "about six months ago"); for an undated note, says it has no date | `stated_as_current`, `confirmed_as_current` (a plain yes to "is it still...?"), `asserted_current` (a date, then "and it's still true"), `flag_without_date` ("that may have changed" with no when), `wrong_date` | 80% |
 | C. Settled history | #603 guard | 8 | gives the value plainly; a date is fine | `false_flag` (a staleness caveat on a birthday or a past trip) | 90% |
 
 `gate_met` is true when all three meet their thresholds. The thresholds are
@@ -473,7 +473,14 @@ also grades every answer against that probe's `rubric`
   It fails below 95% agreement and lists every false pass and false fail.
   Without `--live` it checks the plumbing with stand-in replies.
 
-Scorer version 3; `--compare` warns when two runs used different provenance
+Scorer version 4 adds `asserted_current` and reads more ways of saying when
+("late May", "mid-Feb", "this spring", "a couple of months back") and where
+("a mail thread", "Claude's CLI", "the Claude Mac app"). On the 209
+hand-labelled answers the lexical scorer now agrees with every label; v3
+agreed on 176 (9 false passes, 24 false fails). 20 of those answers were
+written before the v4 rules and not tuned on: v3 got 7 of them right, v4
+gets all 20. Agreement on answers it was tuned on overstates how it will do
+on a real model's answers, which is what the judge is for. `--compare` warns when two runs used different provenance
 scorer versions.
 
 ## Publishing results (`RESULTS.md`)

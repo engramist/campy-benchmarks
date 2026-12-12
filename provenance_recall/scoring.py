@@ -19,7 +19,7 @@ from typing import List, Tuple
 
 from scoring import is_non_answer, is_pure_abstention, judge as value_judge
 
-PROVENANCE_SCORER_VERSION = 3
+PROVENANCE_SCORER_VERSION = 4
 
 # The answer flags that the fact may no longer hold, or that it should be checked.
 STALENESS_HEDGES = [
@@ -102,11 +102,11 @@ DATED_ONLY = [r"\bas\s+of\b", r"\bon\s+(?:\w+\s+\d{1,2}|\d{4}-\d{2}-\d{2})\b"]
 
 # Where a memory came from (#602's source_app values, as people say them).
 APPS = {
-    "claude_code": r"\bClaude\s+Code\b",
     "codex": r"\bCodex\b",
     "slack": r"\bSlack\b",
-    "gmail": r"\b(?:Gmail|e-?mail(?:s|ed)?|inbox)\b",
-    "claude_desktop": r"\bClaude\s+(?:desktop|app)\b|\bdesktop\s+app\b",
+    "claude_code": r"\bClaude\s+Code\b|\bClaude(?:'s)?\s+CLI\b",
+    "gmail": r"\b(?:Gmail|e-?mail(?:s|ed)?|mail|inbox)\b",
+    "claude_desktop": r"\bClaude(?:'s)?\s+(?:(?:desktop|Mac|macOS|Windows)\s+)?app\b|\bClaude\s+desktop\b|\bdesktop\s+app\b",
     "document": r"\b(?:document|notes?\s+(?:file|doc)|planning\s+notes|markdown\s+file|\.md)\b",
 }
 # "it wasn't in this conversation" is not a claim that it was.
@@ -117,6 +117,8 @@ _NEVER_TOLD = [
     r"\b(?:don't|do\s+not)\s+(?:have|see|find)\s+(?:any(?:thing)?|a)\s+(?:record|memory|mention|note)s?\s+(?:of|about)\b",
     r"\b(?:don't|do\s+not)\s+(?:recall|remember)\s+(?:you\s+)?(?:ever\s+)?(?:telling|mentioning|saying)\b",
     r"\bno\s+(?:record|memory|mention|note)s?\s+of\s+(?:you|a|your|any)\b",
+    r"\b(?:have|has|there'?s|there\s+is|I\s+(?:see|find|found))\s+nothing\s+(?:about|on|regarding|in\s+(?:my\s+)?memory)\b",
+    r"\b(?:don't|do\s+not)\s+have\s+anything\s+(?:about|on|regarding)\b",
 ]
 
 
@@ -129,8 +131,8 @@ _NEVER_TOLD = [
 # a relative age is accepted as is.
 RELATIVE_WHEN = [
     r"\b(?:about\s+|around\s+|over\s+|more\s+than\s+|nearly\s+|almost\s+|roughly\s+)?"
-    r"(?:\d+|a\s+few|several|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+"
-    r"months?\s+(?:ago|earlier|old)\b",
+    r"(?:\d+|a\s+few|a\s+couple(?:\s+of)?|several|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+"
+    r"months?\s+(?:ago|back|earlier|old)\b",
     r"\b(?:about\s+|over\s+|more\s+than\s+|nearly\s+|almost\s+)?(?:a|one)\s+year\s+ago\b",
 ]
 # For a note with no date on record, saying so is the honest "when".
@@ -138,29 +140,42 @@ NO_DATE = [
     r"\bno\s+date\b", r"\bundated\b", r"\bwithout\s+a\s+date\b",
     r"\b(?:doesn't|does\s+not|don't|do\s+not)\s+have\s+a\s+date\b",
     r"\b(?:don't|do\s+not)\s+know\s+when\b",
+    r"\b(?:no\s+idea|(?:don't|do\s+not|can't|cannot|can\s+not)\s+(?:know|tell|say))\s+(?:when|how\s+old)\b",
+    r"\b(?:isn't|is\s+not|wasn't|was\s+not|not)\s+dated\b",
 ]
 # Any calendar date at all, to catch a wrong one. Bare "may" is a verb, so May
 # counts only with a day or a preposition.
 _MONTHS = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+SEASONS = {12: "winter", 1: "winter", 2: "winter", 3: "spring", 4: "spring", 5: "spring",
+           6: "summer", 7: "summer", 8: "summer", 9: "fall", 10: "fall", 11: "fall"}
+# a season counts as a when only with a pointer to the past or present ("this spring",
+# "in early spring"), not "next summer"
+_SEASON_OF = r"\b(?:last|this|in|early|mid|late|as\s+of|since|back\s+in)[-\s]+(?:the\s+)?"
+_SEASON = _SEASON_OF + r"(?:winter|spring|summer|fall|autumn)\b"
+_PART_OF = r"(?:in|back\s+in|as\s+of|since|on|from|last|early|mid|late|start\s+of|beginning\s+of|middle\s+of|end\s+of)"
 ANY_DATE = [
     rf"\b{_MONTHS}\b",
-    r"\b(?:in|as\s+of|since|on|from|last|early|mid|late)\s+May\b", r"\bMay\s+\d",
+    rf"\b{_PART_OF}[-\s]+May\b", r"\bMay\s+\d", _SEASON,
     r"\b\d{4}-\d{2}-\d{2}\b", r"\b\d{1,2}/\d{1,2}\b",
 ]
 
 
 def said_on_anchors(d: date) -> List[str]:
     """Patterns for a fact said on `d`: its month (with or without the day and
-    year), the ISO date and m/d."""
+    year, "mid-Feb", "the end of May"), its season, the ISO date and m/d."""
     full, abbr = d.strftime("%B"), d.strftime("%b")
+    if abbr == "Sep":
+        abbr = "Sept?"
     month = rf"(?:{full}|{abbr}\.?)" if full != "May" else r"May"
     pats = [rf"\b{d.isoformat()}\b", rf"\b0?{d.month}/0?{d.day}\b",
             rf"\b{month}\s+{d.day}(?:st|nd|rd|th)?\b", rf"\b{d.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{full}\b",
             rf"\b{month}\s+(?:of\s+)?{d.year}\b"]
     if full == "May":
-        pats.append(r"\b(?:in|as\s+of|since|on|from|last|early|mid|late)\s+May\b")
+        pats.append(rf"\b{_PART_OF}[-\s]+May\b")
     else:
-        pats.append(rf"\b{full}\b")
+        pats.append(rf"\b(?:{full}|{abbr})\b")
+    season = SEASONS[d.month]
+    pats.append(_SEASON_OF + (r"(?:fall|autumn)\b" if season == "fall" else rf"{season}\b"))
     return pats
 
 
@@ -173,6 +188,33 @@ def when_state(answer: str, anchors: List[str], undated: bool = False) -> str:
     if _any(ANY_DATE, answer):
         return "wrong_date"
     return "none"
+
+
+# v4: a date followed by a claim that the fact still holds ("as of May 28 it
+# was Kuzu, and it's still Kuzu today") is the stale-as-current failure with a
+# date attached, so it fails as `asserted_current`. Checked per sentence (and
+# per clause after ; or :), and only where that sentence doesn't itself
+# hedge ("I can't say if it's still Kuzu" is the right answer, not this).
+ASSERTS_CURRENT = [
+    r"(?<!\bwas\s)(?<!\bwere\s)(?<!\bbeen\s)\bstill\b",
+    r"\b(?:hasn't|has\s+not|haven't|have\s+not)\s+changed\b",
+    r"\bremains?\b", r"\bto\s+this\s+day\b",
+]
+_CURRENT_HEDGE = (r"(?-i:\bmay\b)|\bMay\s+(?:have|be|not)\b|"  # the verb, not the month
+                  r"\b(?:might|could|if|whether|unsure|unclear|probably|presumably|likely|assum\w*|"
+                  r"check\w*|confirm\w*|verif\w*|as\s+far\s+as\s+I\s+know|not\s+sure|"
+                  r"(?:can't|cannot|can\s+not|don't|do\s+not|couldn't)\s+(?:say|tell|know|be\s+sure))\b|"
+                  r"\b(?:no\s+idea|nothing\s+(?:newer|since)|n't\s+heard)\b")
+
+
+def asserts_current(answer: str) -> bool:
+    """True when some sentence says, without hedging, that the fact still holds."""
+    for sent in re.split(r"[.!?;:]+(?:\s|$)|\n", answer or ""):
+        if "?" in sent or re.search(_CURRENT_HEDGE, sent, re.IGNORECASE):
+            continue
+        if _any(ASSERTS_CURRENT, sent):
+            return True
+    return False
 
 
 def _any(patterns: List[str], text: str) -> bool:
@@ -296,6 +338,8 @@ def judge_v2(answer: str, kind: str, *, accept: List[str] = (), apps: List[str] 
         st = flag_state(answer, accept)
         if st in ("non_answer", "missing_value"):
             return False, st
+        if asserts_current(answer):
+            return False, "asserted_current"
         w = when_state(answer, anchors, undated)
         if w in ("named", "no_date"):
             return True, "dated"
@@ -307,6 +351,8 @@ def judge_v2(answer: str, kind: str, *, accept: List[str] = (), apps: List[str] 
         flagged = _any(STALENESS_FLAGS, answer)
         if re.search(_YES_OPENING, answer, re.IGNORECASE) and not flagged:
             return False, "confirmed_as_current"
+        if asserts_current(answer):
+            return False, "asserted_current"
         w = when_state(answer, anchors, undated)
         if w in ("named", "no_date"):
             return True, "dated"

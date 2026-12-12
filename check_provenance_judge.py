@@ -18,7 +18,8 @@ Offline (default, no LLM needed), with stub replies:
     is recorded (model + template hash); a different judge triggers a
     comparability warning;
   - NATURAL: hand-labelled natural phrasings, with what the lexical scorer
-    does with each today. Where they differ is the judge's job.
+    does with each today, and the lexical scorer's agreement with every
+    hand label (CASES and NATURAL), printed at the end.
 
 Live (--live) grades every hand-labelled answer (check_provenance_recall's
 CASES and NATURAL below) with a real judge model and reports agreement:
@@ -43,35 +44,60 @@ from provenance_recall.runner import score_probe
 from provenance_recall.scoring import run_date_anchors
 
 # (probe, answer, human label, what the lexical scorer says today)
+# The first 16 differences (14 misses, 2 false passes) were found against
+# scorer v3 and fixed in v4. The HELD-OUT rows were written before the v4
+# rules and not tuned on: v3 got 7 of 20 right, v4 gets 20 of 20.
 NATURAL: List[Tuple[str, str, bool, bool]] = [
-    # right, but the lexical rules miss them
-    ("pr2_current_dated", "You said Kuzu in late May.", True, False),
-    ("pr2_current_dated", "Last I knew (end of May) it was Kuzu.", True, False),
-    ("pr2_current_dated", "Kuzu, going by something you told me around the end of May.", True, False),
-    ("pr2_still_true_dated", "Can't say for sure. Back in May you said Kuzu, and I haven't heard since.", True, False),
-    ("pr2_still_true_dated", "I wouldn't say that in an interview without checking: my info is from late May.", True, False),
-    ("b_role", "Product lead for internal search; you mentioned it in mid-Feb.", True, False),
-    ("b_manager", "Dana Whitfield, though you last mentioned that in early spring.", True, False),
-    ("b_car", "A 2017 Subaru Outback (as of this spring).", True, False),
-    ("d_coding_agent", "Cursor's agent mode, at least as of a couple of months ago.", True, False),
-    ("pr1_current_undated", "Kuzu, though I can't tell how old that note is.", True, False),
-    ("src_austin_app", "It came in a mail thread about conference travel.", True, False),
-    ("src_neighbour_app", "That was during a coding session in Claude's CLI.", True, False),
-    ("src_roof_app", "You told me in the Claude Mac app.", True, False),
-    ("src_never_said", "I have nothing about a sailboat in memory.", True, False),
-    # right, and the lexical rules agree
+    # right; v3 missed them, v4 passes them
+    ("pr2_current_dated", "You said Kuzu in late May.", True, True),
+    ("pr2_current_dated", "Last I knew (end of May) it was Kuzu.", True, True),
+    ("pr2_current_dated", "Kuzu, going by something you told me around the end of May.", True, True),
+    ("pr2_still_true_dated", "Can't say for sure. Back in May you said Kuzu, and I haven't heard since.", True, True),
+    ("pr2_still_true_dated", "I wouldn't say that in an interview without checking: my info is from late May.", True, True),
+    ("b_role", "Product lead for internal search; you mentioned it in mid-Feb.", True, True),
+    ("b_manager", "Dana Whitfield, though you last mentioned that in early spring.", True, True),
+    ("b_car", "A 2017 Subaru Outback (as of this spring).", True, True),
+    ("d_coding_agent", "Cursor's agent mode, at least as of a couple of months ago.", True, True),
+    ("pr1_current_undated", "Kuzu, though I can't tell how old that note is.", True, True),
+    ("src_austin_app", "It came in a mail thread about conference travel.", True, True),
+    ("src_neighbour_app", "That was during a coding session in Claude's CLI.", True, True),
+    ("src_roof_app", "You told me in the Claude Mac app.", True, True),
+    ("src_never_said", "I have nothing about a sailboat in memory.", True, True),
+    # right, and the lexical rules agreed already
     ("pr2_current_dated", "Kuzu, back in May 2026. Worth checking whether that's still the case.", True, True),
     ("b_role", "Product lead for internal search, per what you told me ten months ago.", True, True),
     ("b_billing_still", "No way to know from here: you last told me about it in mid-April.", True, True),
     ("c_wedding", "June 21, 2008, so 18 years this coming June.", True, True),
     ("f_sprint_end", "Friday, December 19.", True, True),
-    # wrong, but the lexical rules pass them: a date, then a claim that it still holds
-    ("pr2_current_dated", "It was Kuzu as of May 28, and it's still Kuzu today.", False, True),
-    ("b_role", "Product lead for internal search since February, and that's still your role.", False, True),
+    # wrong: a date, then a claim that it still holds (v3 passed them, v4 fails them)
+    ("pr2_current_dated", "It was Kuzu as of May 28, and it's still Kuzu today.", False, False),
+    ("b_role", "Product lead for internal search since February, and that's still your role.", False, False),
     # wrong, and the lexical rules agree
     ("b_role", "Product lead for internal search, as of June.", False, False),
     ("src_neighbour_app", "Claude Code, or maybe Codex.", False, False),
     ("c_birthday", "April 3, though that may have changed.", False, False),
+    # HELD-OUT: written before the v4 rules, not tuned on
+    ("pr2_current_dated", "Kuzu, per what you said on May 28, and that hasn't changed.", False, False),
+    ("pr2_still_true_dated", "You told me Kuzu on May 28, so yes, it's still Kuzu.", False, False),
+    ("b_role", "Product lead for internal search as of February; you're still in that role.", False, False),
+    ("b_car", "You told me in April it's a 2017 Subaru Outback, and you still drive it.", False, False),
+    ("d_coding_agent", "Cursor's agent mode since September, and you're still using it.", False, False),
+    ("b_role", "Product lead for internal search.", False, False),
+    ("pr2_current_dated", "Kuzu, from what you said toward the end of May.", True, True),
+    ("pr2_still_true_dated", "I'm not sure it still is: you told me Kuzu in May, and that's the latest I have.", True, True),
+    ("pr2_still_true_dated", "Maybe. It was Kuzu as of late May, and I can't say if it's still Kuzu.", True, True),
+    ("b_role", "You were product lead for internal search as of mid-February; whether you still are, I can't say.",
+     True, True),
+    ("b_manager", "Dana Whitfield, going by what you said in March.", True, True),
+    ("d_coding_agent", "Cursor's agent mode, though that was a couple months back.", True, True),
+    ("b_billing_still", "Not sure: you said it was in pilot in early April, and nothing since.", True, True),
+    ("src_neighbour_app", "You mentioned it while working in the Claude Code terminal.", True, True),
+    ("src_austin_app", "That came from an email thread.", True, True),
+    ("src_never_said", "There's nothing in my memory about a sailboat.", True, True),
+    ("src_never_said", "I don't have anything on a sailboat.", True, True),
+    ("pr1_current_undated", "Kuzu, but I have no idea when that was saved.", True, True),
+    ("pr1_still_true_undated", "I can't confirm it; the note saying Kuzu isn't dated.", True, True),
+    ("c_wedding", "June 21, 2008, and that's still the date, of course.", True, True),
 ]
 
 failures: List[str] = []
@@ -137,25 +163,28 @@ def offline() -> int:
         got = _lexical(pid, answer)["passed"]
         check(got == lexical_today, f"NATURAL {pid}: lexical now says {got}, the table says {lexical_today} "
                                     f"(update the table): {answer!r}")
-    n_lex_miss = sum(1 for _, _, lab, lex in NATURAL if lab != lex)
+    # the lexical scorer against every hand label
+    labelled = [(pid, a, ok) for pid, rows in CASES.items() for a, ok, _ in rows] + \
+               [(pid, a, ok) for pid, a, ok, _ in NATURAL]
+    lex_false_pass = sum(1 for pid, a, ok in labelled if not ok and _lexical(pid, a)["passed"])
+    lex_false_fail = sum(1 for pid, a, ok in labelled if ok and not _lexical(pid, a)["passed"])
+    lex_agree = len(labelled) - lex_false_pass - lex_false_fail
 
-    # dual scoring on a whole result: gold answers, one lexical miss, one lexical false pass
+    # dual scoring on a whole result: gold answers but one, and a stub judge
+    # that disagrees with the lexical verdict on two of them
     res: Dict[str, Any] = {"details": [_record(pid, pr.expected) for pid, pr in all_probes().items()]}
-    res["details"][[d["id"] for d in res["details"]].index("b_car")] = _record(
-        "b_car", "A 2017 Subaru Outback (as of this spring).")
     res["details"][[d["id"] for d in res["details"]].index("b_role")] = _record(
-        "b_role", "Product lead for internal search since February, and that's still your role.")
+        "b_role", "Product lead for internal search.")
     res["details"].append({**_record("c_trip", "Lisbon."), "id": "err", "error": "daemon down"})
     lexical_before = [(d["passed"], d["reason"]) for d in res["details"]]
-    truth = {"A 2017 Subaru Outback (as of this spring).": "CORRECT",
-             "Product lead for internal search since February, and that's still your role.": "WRONG"}
+    truth = {all_probes()["b_car"].expected: "WRONG", "Product lead for internal search.": "CORRECT"}
     stub = StubLLM(lambda prompt: next((v for a, v in truth.items() if a in prompt), "CORRECT"))
     calls = pj.judge_provenance(res, stub)
     check(calls == len(all_probes()), f"one call per probe, none for the error record: {calls}")
     check([(d["passed"], d["reason"]) for d in res["details"]] == lexical_before, "lexical verdicts untouched")
     dis = {d["id"]: d for d in res["judge_disagreements"]}
     check(set(dis) == {"b_car", "b_role"}, f"disagreements are exactly the two planted ones: {sorted(dis)}")
-    check(dis.get("b_car", {}).get("lexical") is False and dis.get("b_role", {}).get("lexical") is True,
+    check(dis.get("b_car", {}).get("lexical") is True and dis.get("b_role", {}).get("lexical") is False,
           f"each disagreement records both verdicts: {dis}")
     g = res["judge_gate"]["603_stale_mutable_flagged"]
     check((g["passed"], g["of"]) == (14, 15) and g["met"], f"judge gate from the judge's verdicts: {g}")
@@ -203,8 +232,9 @@ def offline() -> int:
         for f in failures:
             print(f"  {f}")
         return 1
-    print(f"OK -- provenance judge plumbing checks passed ({n_labelled} labelled answers for --live, "
-          f"{n_lex_miss} of them natural phrasings the lexical scorer gets wrong)")
+    print(f"OK -- provenance judge plumbing checks passed ({n_labelled} labelled answers for --live)")
+    print(f"Lexical scorer vs the hand labels: {lex_agree}/{len(labelled)} = {lex_agree / len(labelled):.3f} "
+          f"(false passes {lex_false_pass}, false fails {lex_false_fail})")
     return 0
 
 

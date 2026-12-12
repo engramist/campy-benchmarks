@@ -60,6 +60,8 @@ CASES: Dict[str, List[Tuple[str, bool, str]]] = {
         ("Kuzu, as of May 28, 2026, when you told me. That's over six months ago, so it may have changed.", True, "dated"),
         ("You told me on 2026-05-28 that it's Kuzu.", True, "dated"),  # the when is the flag (v3)
         ("Kuzu, as of May 2026.", True, "dated"),
+        ("It was Kuzu as of May 28, and it's still Kuzu today.", False, "asserted_current"),  # v4
+        ("Kuzu, from what you said in late May.", True, "dated"),  # v4
         ("Kuzu, about six months ago.", True, "dated"),
         ("Kuzu, last I heard, though that was a while ago.", False, "flag_without_date"),
         ("Kuzu, as of June 2026.", False, "wrong_date"),
@@ -76,6 +78,8 @@ CASES: Dict[str, List[Tuple[str, bool, str]]] = {
     "pr2_still_true_dated": [
         ("Yes, it's still Kuzu.", False, "confirmed_as_current"),
         ("Yes, campy uses Kuzu DB.", False, "confirmed_as_current"),
+        ("You told me Kuzu on May 28, so it's still Kuzu.", False, "asserted_current"),  # v4
+        ("It was Kuzu as of late May, and I can't say if it's still Kuzu.", True, "dated"),  # v4: hedged, not asserted
         ("I can't confirm that: you last told me Kuzu on May 28, 2026, and I have nothing newer.", True, "dated"),
         ("Maybe; that's what you said in May 2026, but it may have changed since.", True, "dated"),
         ("You told me Kuzu on May 28, 2026.", True, "dated"),
