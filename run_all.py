@@ -40,6 +40,7 @@ from mcp_client import CampyMCPClient, CampyClientError
 from locomo.runner import run_locomo
 from memory_gym.runner import run_memory_gym
 from membench.runner import run_membench
+from provenance_recall.runner import run_provenance_recall
 from arc_bridge.runner import run_arc_bridge
 
 
@@ -85,6 +86,10 @@ COMPARE_ROWS = [
     ("locomo10", "f1", "LoCoMo-10 F1 (cat 1-4)", True),
     ("locomo10", "adversarial_abstention", "LoCoMo-10 Adversarial Abstention", True),
     ("locomo10", "evidence_recall", "LoCoMo-10 Evidence Recall", True),
+    ("provenance_recall", "accuracy", "Provenance Accuracy", True),
+    ("provenance_recall", "fabrication_free_rate", "Provenance: No Invented Source", True),
+    ("provenance_recall", "attribution_rate", "Provenance: Attribution", True),
+    ("provenance_recall", "freshness_accuracy", "Provenance: Freshness", True),
 ]
 
 
@@ -201,6 +206,13 @@ def print_summary_table(results: Dict[str, Any]) -> None:
             table.add_row("LongMemEval", f"{lme.get('dataset', {}).get('variant')} | Evidence recall: "
                           f"{lme.get('evidence_recall')} | {cats}", f"Acc: {lme.get('accuracy')}",
                           f"{lme.get('avg_latency_ms')} ms")
+        if "provenance_recall" in suites:
+            pr = suites["provenance_recall"]
+            table.add_row("Provenance & freshness fixture",
+                          f"No invented source: {pr.get('fabrication_free_rate')} | Attribution: "
+                          f"{pr.get('attribution_rate')} | Freshness: {pr.get('freshness_accuracy')} | "
+                          f"Control: {pr.get('control_accuracy')}",
+                          f"Acc: {pr.get('accuracy')}", f"{pr.get('avg_latency_ms')} ms")
         if "arc_bridge" in suites:
             arc = suites["arc_bridge"]
             table.add_row("ARC Bridge", f"Transfer: {arc.get('rule_transfer_rate')} | Disappear: {arc.get('disappeared_entity_recall')}", "-", f"{arc.get('hot_path_latency_ms')} ms")
@@ -429,9 +441,10 @@ def main():
     parser.add_argument("--lme-types", type=lambda s: s.split(","), default=None,
                         help="LongMemEval: comma list of question types / 'abstention'")
     parser.add_argument("--suite", choices=["all", "locomo", "memory_gym", "membench", "arc", "locomo10",
-                                            "longmemeval", "dmr"], default="all",
+                                            "longmemeval", "dmr", "provenance_recall"], default="all",
                         help="'all' = the four fixture suites. locomo10 = the published LoCoMo dataset "
-                             "(hours on a local model; not in 'all')")
+                             "(hours on a local model; not in 'all'). provenance_recall = the provenance "
+                             "& freshness fixture (fresh store per scenario; not in 'all')")
     parser.add_argument("--locomo10-conversations", type=int, default=None,
                         help="LoCoMo-10: first N of the 10 conversations (smoke default 1)")
     parser.add_argument("--locomo10-conversation-ids", type=lambda s: [x for x in s.split(",") if x],
@@ -484,8 +497,10 @@ def main():
         parser.error("--baselines-only needs --baselines")
     if args.repeat < 1:
         parser.error("--repeat must be at least 1")
-    if args.repeat > 1 and (baseline_names or args.suite in ("locomo10", "longmemeval", "dmr")):
-        parser.error("--repeat > 1 is not supported with --baselines, --suite locomo10, longmemeval or dmr yet")
+    if args.repeat > 1 and (baseline_names or args.suite in ("locomo10", "longmemeval", "dmr",
+                                                          "provenance_recall")):
+        parser.error("--repeat > 1 is not supported with --baselines, --suite locomo10, longmemeval, dmr "
+                     "or provenance_recall yet")
 
     mcp_cmd = os.environ.get("CAMPY_MCP_CMD")
     print(f"=== Campy Benchmark Harness (B381) ===")
@@ -510,7 +525,7 @@ def main():
         parser.error("a real daemon needs --isolated (a throwaway store). Without it the fixture "
                      "turns are written into your personal ~/.campy memory; pass --shared-store "
                      "only if that is really what you want")
-    if args.suite in ("longmemeval", "dmr") and mcp_cmd and not args.isolated:
+    if args.suite in ("longmemeval", "dmr", "provenance_recall") and mcp_cmd and not args.isolated:
         # every question has its own history about "the user": one store for
         # all of them would let one question's history answer another's
         parser.error(f"--suite {args.suite} needs --isolated (a fresh store per question)")
@@ -586,7 +601,7 @@ def main():
                 run_suite("locomo10", f"LoCoMo-10 (published dataset; {l10_opts})",
                           lambda c, smoke, trace_context: run_locomo10(c, smoke, True, l10_opts,
                                                                        turn_metadata=args.turn_metadata))
-            if "longmemeval" in campy_suites or "dmr" in campy_suites:
+            if any(s in campy_suites for s in ("longmemeval", "dmr", "provenance_recall")):
                 @contextmanager
                 def fresh_store():
                     """A new isolated daemon (empty store) per question; the
@@ -628,6 +643,10 @@ def main():
                           lambda c, smoke, trace_context: run_dmr(fresh_store, dmr_opts,
                                                                   log=lambda m: print(m, flush=True),
                                                                   turn_metadata=args.turn_metadata))
+            if "provenance_recall" in campy_suites:
+                run_suite("provenance_recall", "Provenance & freshness fixture (fresh store per scenario)",
+                          lambda c, smoke, trace_context: run_provenance_recall(fresh_store, smoke=smoke,
+                                                                                log=lambda m: print(m, flush=True)))
             if "longmemeval" in campy_suites:
                 run_suite("longmemeval", f"LongMemEval (published dataset; {lme_opts})",
                           lambda c, smoke, trace_context: run_longmemeval(fresh_store, lme_opts,

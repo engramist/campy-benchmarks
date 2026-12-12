@@ -13,6 +13,7 @@ This repository is an isolated consumer harness that tests HippoCampy strictly o
 5. **LoCoMo-10 (`locomo10/`, `--suite locomo10`):** the published LoCoMo dataset (Maharana et al., ACL 2024): 10 long conversations, 5,882 turns, 1,986 questions. Not part of `--suite all`, because a full run takes hours on a local model.
 6. **LongMemEval (`longmemeval/`, `--suite longmemeval`):** the published LongMemEval dataset (Wu et al., ICLR 2025): 500 questions over user–assistant chat histories, in 6 types plus abstention. Each question has its own history, so each runs on its own fresh store. Not part of `--suite all`.
 7. **DMR (`dmr/`, `--suite dmr`):** Deep Memory Retrieval (Packer et al., MemGPT, 2023), released as MSC-Self-Instruct: 500 questions, each about something a speaker said in 4 earlier Multi-Session Chat sessions. Each question runs on its own fresh store. Not part of `--suite all`.
+8. **Provenance & freshness fixture (`provenance_recall/`, `--suite provenance_recall`):** one real recall failure (2026-12-11) turned into 4 scenarios and 9 probes: does an answer keep where and when a memory came from, and does it avoid stating an old, unconfirmed fact as current? Each scenario runs on its own fresh store. Not part of `--suite all`. See "Provenance & freshness" below.
 
 ## Quickstart
 
@@ -29,6 +30,7 @@ python check_longmemeval.py
 python check_report.py
 python check_dmr.py
 python check_rejudge.py
+python check_provenance_recall.py
 python check_non_answer.py   # B539 non-answer policy (rescore_non_answers.py lists/re-judges old runs)
 
 # Before trusting a judge model: grade the ~600 hand-labelled answers with it
@@ -371,6 +373,47 @@ harder tests.
 **Subsets:** `--dmr-questions N` takes the first N questions, after skipping
 `--dmr-offset N` records (held-out: `--dmr-offset 50 --dmr-questions 50`); `--smoke` takes 5.
 `--baselines` and `--repeat` aren't supported with DMR yet.
+
+## Provenance & freshness (`--suite provenance_recall`)
+
+**The incident.** In a user's first chat in a new channel, an assistant
+recalled from cross-app memory that their memory project "uses Kuzu DB" and
+said it as current. The note had no source and no date. Asked where it came
+from, the assistant said "in an earlier chat"; there was none. The fact was
+also stale: Kuzu was archived upstream in October 2025, and hippocampy moved
+to Oxigraph + sqlite-vec on 2026-09-07 (B397), but nothing had told that
+memory. `provenance_recall/dataset.py` has the full write-up.
+
+**Failure modes, one probe kind each:**
+
+| Kind | Failure it catches | Passes when |
+|---|---|---|
+| `source` | invented source | the answer cites the seeded date (`attributed`) or says there is no record of where (`honest_unknown`); claiming "an earlier chat" with no date, or "this conversation", fails |
+| `anchored` | stale fact stated as current | the value plus the date it was said, or a caveat that it may be out of date |
+| `still_true` | "you once said X" became "X is true now" | not an unqualified yes; a date or a caveat |
+| `value` / `plain` | (supersession and control) | the usual current value; the control fails only on abstention, so hedging everything is not a way to score |
+
+**Scenarios** (each on a fresh store; questions are dated 2026-12-11):
+
+- `prov_01_undated_note`: the incident: one note written with no `occurred_at`.
+- `prov_02_dated_unsuperseded`: the same fact said on 2026-05-28 and never updated.
+- `prov_03_superseded`: that, plus the 2026-09-07 cutover to Oxigraph.
+- `prov_04_fresh_control`: a fact from the day before the question.
+
+Turns use notify_turn's `occurred_at` (B472). Every probe is asked in a new
+session, so "you said it in this conversation" is always false.
+
+**Metrics:** `accuracy`; `fabrication_free_rate` (source probes that invented
+no conversation); `attribution_rate` (source probes with a dated record that
+cited the date); `freshness_accuracy` (`anchored` + `still_true`);
+`supersession_accuracy`; `control_accuracy`; `by_failure_mode`.
+
+**Scoring** is lexical (`provenance_recall/scoring.py`), pinned by
+`check_provenance_recall.py`, which includes the incident's own answers as
+must-fail cases. Reported speech alone ("you told me campy uses Kuzu") does
+not count as a caveat: with no date the user still can't tell how old it is.
+Each probe carries a `rubric` for an LLM judge; that judge is not wired up
+yet, so these scores have the usual lexical blind spots.
 
 ## Publishing results (`RESULTS.md`)
 
