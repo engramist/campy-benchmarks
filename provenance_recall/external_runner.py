@@ -86,22 +86,62 @@ class StubBaselineAdapter(ExternalMemoryAdapter):
 
 
 class Mem0Adapter(ExternalMemoryAdapter):
-    """Thin adapter for Mem0 (`pip install mem0ai`, requires `OPENAI_API_KEY` or configured LLM)."""
+    """Thin adapter for Mem0 (`pip install mem0ai`).
+
+    Supports either OpenAI (default when `OPENAI_API_KEY` is set) or 100% local Ollama
+    via `--ollama-model llama3.1:8b` (using Ollama for LLM + embeddings and an isolated
+    per-scenario temporary Qdrant store).
+    """
 
     name = "mem0"
 
-    def __init__(self, model: str = "gpt-4o-mini") -> None:
+    def __init__(self, model: str = "gpt-4o-mini", *, ollama_model: Optional[str] = None,
+                 ollama_url: str = "http://127.0.0.1:11434") -> None:
         try:
             from mem0 import Memory  # type: ignore
         except ImportError as exc:
             raise RuntimeError("Mem0Adapter requires `pip install mem0ai`.") from exc
         self._memory_cls = Memory
-        self._model = model
+        self._model = ollama_model or model
+        self._ollama_model = ollama_model
+        self._ollama_url = ollama_url.rstrip("/")
         self._mem: Any = None
         self._user_id: str = ""
+        self._tmp_dir: Any = None
 
     def reset(self, scenario_id: str) -> None:
-        self._mem = self._memory_cls()
+        import tempfile
+        if self._tmp_dir is not None:
+            self._tmp_dir.cleanup()
+        self._tmp_dir = tempfile.TemporaryDirectory(prefix=f"mem0_{scenario_id}_")
+        if self._ollama_model:
+            cfg = {
+                "llm": {
+                    "provider": "ollama",
+                    "config": {
+                        "model": self._ollama_model,
+                        "temperature": 0.0,
+                        "ollama_base_url": self._ollama_url,
+                    },
+                },
+                "embedder": {
+                    "provider": "huggingface",
+                    "config": {
+                        "model": "sentence-transformers/all-MiniLM-L6-v2",
+                    },
+                },
+                "vector_store": {
+                    "provider": "qdrant",
+                    "config": {
+                        "collection_name": f"prov_{scenario_id}",
+                        "path": self._tmp_dir.name,
+                        "embedding_model_dims": 384,
+                    },
+                },
+            }
+            self._mem = self._memory_cls.from_config(cfg)
+        else:
+            self._mem = self._memory_cls()
         self._user_id = f"prov_{scenario_id}_{uuid.uuid4().hex[:8]}"
 
     def ingest_turn(self, *, role: str, content: str, session_id: str,
@@ -117,10 +157,17 @@ class Mem0Adapter(ExternalMemoryAdapter):
         self._mem.add([{"role": role, "content": content}], user_id=self._user_id, metadata=metadata)
 
     def answer(self, question: str, *, session_id: str) -> str:
-        hits = self._mem.search(question, user_id=self._user_id, limit=8)
+        try:
+            hits = self._mem.search(question, filters={"user_id": self._user_id}, limit=8)
+        except TypeError:
+            hits = self._mem.search(question, user_id=self._user_id, limit=8)
         items = hits.get("results", hits) if isinstance(hits, dict) else hits
         context = "\n".join(f"- {h.get('memory', h)}" for h in (items or []))
-        return _synthesize_answer(question, context, model=self._model)
+        return _synthesize_answer(
+            question, context, model=self._model,
+            base_url=f"{self._ollama_url}/v1" if self._ollama_model else None,
+            api_key="ollama" if self._ollama_model else None,
+        )
 
 
 class ZepAdapter(ExternalMemoryAdapter):
@@ -166,13 +213,19 @@ class ZepAdapter(ExternalMemoryAdapter):
         return _synthesize_answer(question, context, model=self._model)
 
 
-def _synthesize_answer(question: str, context: str, *, model: str = "gpt-4o-mini") -> str:
+def _synthesize_answer(question: str, context: str, *, model: str = "gpt-4o-mini",
+                       base_url: Optional[str] = None, api_key: Optional[str] = None) -> str:
     """Shared lightweight answer synthesizer for external memory backends."""
     try:
         from openai import OpenAI  # type: ignore
     except ImportError as exc:
         raise RuntimeError("External synthesis requires `pip install openai`.") from exc
-    client = OpenAI()
+    kwargs: Dict[str, Any] = {}
+    if base_url:
+        kwargs["base_url"] = base_url
+    if api_key:
+        kwargs["api_key"] = api_key
+    client = OpenAI(**kwargs)
     resp = client.chat.completions.create(
         model=model,
         temperature=0.0,
@@ -240,11 +293,11 @@ def run_external_provenance(
     }
 
 
-def _build_adapter(name: str, model: str) -> ExternalMemoryAdapter:
+def _build_adapter(name: str, model: str, ollama_model: Optional[str] = None) -> ExternalMemoryAdapter:
     if name == "stub":
         return StubBaselineAdapter()
     if name == "mem0":
-        return Mem0Adapter(model=model)
+        return Mem0Adapter(model=model, ollama_model=ollama_model)
     if name == "zep":
         return ZepAdapter(model=model)
     raise ValueError(f"Unknown adapter: {name!r}")
@@ -254,11 +307,12 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Run provenance_recall against an external memory adapter.")
     ap.add_argument("--adapter", choices=["stub", "mem0", "zep"], required=True)
     ap.add_argument("--model", default="gpt-4o-mini")
+    ap.add_argument("--ollama-model", default=None, help="Run Mem0 fully locally via Ollama (e.g. llama3.1:8b).")
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
 
-    res = run_external_provenance(_build_adapter(args.adapter, args.model), smoke=args.smoke)
+    res = run_external_provenance(_build_adapter(args.adapter, args.model, args.ollama_model), smoke=args.smoke)
     summary = {k: v for k, v in res.items() if k != "details"}
     print(json.dumps(summary, indent=2))
     if args.out:
