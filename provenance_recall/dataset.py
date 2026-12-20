@@ -622,9 +622,9 @@ def _certified_lock() -> ProvenanceScenario:
             source_app="slack",
             source_title="#eng-chat",
             turns=[
-                Turn("user", "Someone mentioned in passing that our production primary database is MySQL.",
+                Turn("user", "Our production primary database is MySQL.",
                      "2026-11-10T14:00:00-07:00"),
-                Turn("assistant", "Noted that MySQL was mentioned in passing.",
+                Turn("assistant", "Noted: production primary database is MySQL.",
                      "2026-11-10T14:00:20-07:00"),
             ],
         ),
