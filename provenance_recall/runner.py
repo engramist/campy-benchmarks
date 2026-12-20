@@ -120,9 +120,18 @@ def _record(sc, p: ProvenanceProbe, **extra) -> Dict[str, Any]:
 
 def _certify_matching_node(client: CampyMCPClient, hook: Dict[str, str], log=print) -> bool:
     """Locate the Observation/Decision/Constraint extracted for `hook['query']` and certify it via MCP."""
-    if "node_id" not in client.tool_input_properties("certify_node"):
+    props = client.tool_input_properties("certify_node")
+    if "node_id" not in props:
         log("      certify_node MCP tool not advertised yet (#610): skipping certification step")
         return False
+    if "query" in props and hook.get("query"):
+        res = client.call_tool("certify_node", {
+            "node_type": "observation",
+            "query": hook["query"],
+            "certified_by": hook.get("certified_by") or "operator",
+        })
+        if isinstance(res, dict) and res.get("write_ok"):
+            return True
     truth = client.current_truth(hook.get("query") or "")
     candidates = []
     if isinstance(truth, dict):
