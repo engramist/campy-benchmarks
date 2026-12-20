@@ -119,7 +119,7 @@ def _record(sc, p: ProvenanceProbe, **extra) -> Dict[str, Any]:
 
 
 def _certify_matching_node(client: CampyMCPClient, hook: Dict[str, str], log=print) -> bool:
-    """Locate the Observation/Decision extracted for `hook['query']` and certify it via MCP."""
+    """Locate the Observation/Decision/Constraint extracted for `hook['query']` and certify it via MCP."""
     if "node_id" not in client.tool_input_properties("certify_node"):
         log("      certify_node MCP tool not advertised yet (#610): skipping certification step")
         return False
@@ -130,12 +130,15 @@ def _certify_matching_node(client: CampyMCPClient, hook: Dict[str, str], log=pri
             val = truth.get(key)
             if isinstance(val, list):
                 candidates.extend(val)
+    # Prefer certifiable node types (Observation, Decision, Constraint) over raw Message/Concept
     for item in candidates:
         if not isinstance(item, dict):
             continue
+        node = item.get("node") if isinstance(item.get("node"), dict) else item
+        table = str(item.get("table") or item.get("type") or "").strip().lower()
         for id_key, ntype in (("observation_id", "observation"), ("decision_id", "decision"),
-                              ("constraint_id", "constraint"), ("id", "observation")):
-            nid = item.get(id_key)
+                              ("constraint_id", "constraint")):
+            nid = node.get(id_key) or item.get(id_key)
             if nid:
                 client.call_tool("certify_node", {
                     "node_type": ntype,
@@ -143,7 +146,14 @@ def _certify_matching_node(client: CampyMCPClient, hook: Dict[str, str], log=pri
                     "certified_by": hook.get("certified_by") or "operator",
                 })
                 return True
-    log("      no certifiable node found in current_truth for query=%r", hook.get("query"))
+        if table in ("observation", "decision", "constraint") and (node.get("id") or item.get("id")):
+            client.call_tool("certify_node", {
+                "node_type": table,
+                "node_id": str(node.get("id") or item.get("id")),
+                "certified_by": hook.get("certified_by") or "operator",
+            })
+            return True
+    log(f"      no certifiable node found in current_truth for query={hook.get('query')!r}")
     return False
 
 
