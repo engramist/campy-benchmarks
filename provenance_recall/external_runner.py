@@ -111,37 +111,36 @@ class Mem0Adapter(ExternalMemoryAdapter):
 
     def reset(self, scenario_id: str) -> None:
         import tempfile
-        if self._tmp_dir is not None:
-            self._tmp_dir.cleanup()
-        self._tmp_dir = tempfile.TemporaryDirectory(prefix=f"mem0_{scenario_id}_")
-        if self._ollama_model:
-            cfg = {
-                "llm": {
-                    "provider": "ollama",
-                    "config": {
-                        "model": self._ollama_model,
-                        "temperature": 0.0,
-                        "ollama_base_url": self._ollama_url,
+        if self._mem is None:
+            self._tmp_dir = tempfile.TemporaryDirectory(prefix="mem0_prov_")
+            if self._ollama_model:
+                cfg = {
+                    "llm": {
+                        "provider": "ollama",
+                        "config": {
+                            "model": self._ollama_model,
+                            "temperature": 0.0,
+                            "ollama_base_url": self._ollama_url,
+                        },
                     },
-                },
-                "embedder": {
-                    "provider": "huggingface",
-                    "config": {
-                        "model": "sentence-transformers/all-MiniLM-L6-v2",
+                    "embedder": {
+                        "provider": "huggingface",
+                        "config": {
+                            "model": "sentence-transformers/all-MiniLM-L6-v2",
+                        },
                     },
-                },
-                "vector_store": {
-                    "provider": "qdrant",
-                    "config": {
-                        "collection_name": f"prov_{scenario_id}",
-                        "path": self._tmp_dir.name,
-                        "embedding_model_dims": 384,
+                    "vector_store": {
+                        "provider": "qdrant",
+                        "config": {
+                            "collection_name": "provenance_recall",
+                            "path": self._tmp_dir.name,
+                            "embedding_model_dims": 384,
+                        },
                     },
-                },
-            }
-            self._mem = self._memory_cls.from_config(cfg)
-        else:
-            self._mem = self._memory_cls()
+                }
+                self._mem = self._memory_cls.from_config(cfg)
+            else:
+                self._mem = self._memory_cls()
         self._user_id = f"prov_{scenario_id}_{uuid.uuid4().hex[:8]}"
 
     def ingest_turn(self, *, role: str, content: str, session_id: str,
