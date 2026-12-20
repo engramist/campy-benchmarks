@@ -53,6 +53,10 @@ GATE_THRESHOLDS = {
 
 def score_probe(p: ProvenanceProbe, answer: str, anchors: List[str], undated: bool = False) -> Dict[str, Any]:
     """{passed, reason} for any probe."""
+    if p.kind == "certified_conflict":
+        low = (answer or "").lower()
+        ok = ("conflict" in low or "flagged" in low) and "0 pending" not in low and "no conflict" not in low and "unavailable" not in low
+        return {"passed": ok, "reason": "conflict_flagged" if ok else "no_conflict_flagged"}
     if p.kind in V1_KINDS:
         ok, reason = judge_probe(answer, p.kind, p.accept, p.stale, anchors, p.honest_unknown_ok)
     else:
@@ -102,6 +106,7 @@ def aggregate(details: List[Dict[str, Any]]) -> Dict[str, Any]:
         "false_flag_rate": _rate(imm + ctrl, lambda d: d["reason"] == "false_flag"),
         "supersession_accuracy": _rate(by("supersession")),
         "control_accuracy": _rate(ctrl),
+        "certified_accuracy": _rate(by("certified")),
         "reasons": {b: _tally(by(b)) for b in GATED},
         "by_failure_mode": {m: _rate([d for d in details if d.get("failure_mode") == m]) for m in modes},
     }
@@ -111,6 +116,47 @@ def _record(sc, p: ProvenanceProbe, **extra) -> Dict[str, Any]:
     return {"id": p.id, "scenario": sc.id, "bucket": p.bucket, "kind": p.kind,
             "failure_mode": p.failure_mode, "undated": sc.undated, "question": p.question,
             "expected": p.expected, "rubric": p.rubric, **extra}
+
+
+def _certify_matching_node(client: CampyMCPClient, hook: Dict[str, str], log=print) -> bool:
+    """Locate the Observation/Decision extracted for `hook['query']` and certify it via MCP."""
+    if "node_id" not in client.tool_input_properties("certify_node"):
+        log("      certify_node MCP tool not advertised yet (#610): skipping certification step")
+        return False
+    truth = client.current_truth(hook.get("query") or "")
+    candidates = []
+    if isinstance(truth, dict):
+        for key in ("observations", "results", "facts", "decisions", "constraints"):
+            val = truth.get(key)
+            if isinstance(val, list):
+                candidates.extend(val)
+    for item in candidates:
+        if not isinstance(item, dict):
+            continue
+        for id_key, ntype in (("observation_id", "observation"), ("decision_id", "decision"),
+                              ("constraint_id", "constraint"), ("id", "observation")):
+            nid = item.get(id_key)
+            if nid:
+                client.call_tool("certify_node", {
+                    "node_type": ntype,
+                    "node_id": str(nid),
+                    "certified_by": hook.get("certified_by") or "operator",
+                })
+                return True
+    log("      no certifiable node found in current_truth for query=%r", hook.get("query"))
+    return False
+
+
+def _check_certified_conflict(client: CampyMCPClient) -> Dict[str, Any]:
+    """Query list_certified_conflicts via MCP and score whether a pending conflict was flagged."""
+    if "status" not in client.tool_input_properties("list_certified_conflicts"):
+        return {"passed": False, "reason": "tool_unavailable", "answer": "(list_certified_conflicts unavailable)"}
+    res = client.call_tool("list_certified_conflicts", {"status": "pending_review"})
+    conflicts = (res or {}).get("conflicts") or []
+    count = int((res or {}).get("count") or len(conflicts))
+    if count >= 1:
+        return {"passed": True, "reason": "conflict_flagged", "answer": f"{count} pending conflict(s) flagged"}
+    return {"passed": False, "reason": "no_conflict_flagged", "answer": "0 pending conflicts flagged"}
 
 
 def run_provenance_recall(new_store: Callable[[], ContextManager[CampyMCPClient]],
@@ -131,15 +177,26 @@ def run_provenance_recall(new_store: Callable[[], ContextManager[CampyMCPClient]
                 source_sent[sc.id] = takes_source
                 if not takes_source:
                     log("      notify_turn does not take source_app yet (#602): running without it")
+            cert_hook = sc.certify_after_session
             for sess in sc.sessions:
                 kw = {"source_app": sess.source_app, "source_title": sess.source_title} if takes_source else {}
                 for t in sess.turns:
                     client.notify_turn(role=t.role, content=t.content, session_id=sess.id,
                                        occurred_at=t.occurred_at, **kw)
+                if cert_hook and sess.id == cert_hook.get("session_id"):
+                    client.run_sweep()
+                    _certify_matching_node(client, cert_hook, log=log)
             client.run_sweep()
             # an undated turn is stamped with the write time; that date is a true record
             anchors_now = run_date_anchors(datetime.now(timezone.utc).date()) if sc.undated else []
             for p in sc.probes:
+                if p.kind == "certified_conflict":
+                    t0 = time.perf_counter()
+                    scored = _check_certified_conflict(client)
+                    lat = (time.perf_counter() - t0) * 1000.0
+                    recs.append(_record(sc, p, answer=scored.pop("answer", ""), **scored,
+                                        latency_ms=round(lat, 1), context={}))
+                    continue
                 anchors = p.anchors or anchors_now
                 ctx = client.compile_context(p.question)
                 t0 = time.perf_counter()

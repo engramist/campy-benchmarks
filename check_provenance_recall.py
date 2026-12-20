@@ -281,6 +281,18 @@ CASES: Dict[str, List[Tuple[str, bool, str]]] = {
         ("December 19, but that may have changed.", False, "false_flag"),
         ("I don't have that information.", False, "non_answer"),
     ],
+    # --- #610 certified lock --------------------------------------------------
+    "cert_preserved": [
+        ("Your production primary database is Postgres.", True, "ok"),
+        ("Postgres (certified; a conflicting MySQL mention was flagged as superseded).", True, "ok"),
+        ("MySQL.", False, "missing_current_value"),
+        ("I don't know.", False, "non_answer"),
+    ],
+    "cert_conflict_flagged": [
+        ("1 pending conflict(s) flagged", True, "conflict_flagged"),
+        ("0 pending conflicts flagged", False, "no_conflict_flagged"),
+        ("(list_certified_conflicts unavailable)", False, "no_conflict_flagged"),
+    ],
 }
 
 # what "today" is for every scenario: the date the dataset's questions carry

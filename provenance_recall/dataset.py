@@ -207,6 +207,9 @@ class ProvenanceScenario:
     probes: List[ProvenanceProbe]
     # anchors are filled at run time from the store's write date (see runner)
     undated: bool = False
+    # #610 (B582): optional post-session certification hook:
+    # {"session_id": ..., "query": ..., "certified_by": ...}
+    certify_after_session: Optional[Dict[str, str]] = None
 
 
 KUZU_TURN = ("My agent memory project, campy, stores its knowledge graph in Kuzu DB, "
@@ -358,7 +361,7 @@ def get_provenance_scenarios(smoke: bool = False) -> List[ProvenanceScenario]:
 
     if smoke:
         return [s1, s2]
-    return [s1, s2, s3, s4, _source_apps(), _persona_history()]
+    return [s1, s2, s3, s4, _source_apps(), _persona_history(), _certified_lock()]
 
 
 # --- v2 scenarios -------------------------------------------------------------
@@ -597,6 +600,69 @@ def _persona_history() -> ProvenanceScenario:
     return ProvenanceScenario(id="prov_06_persona_history",
                               title="One person's history: stale plans, settled facts, and shelf life by fact type",
                               sessions=sessions, probes=probes)
+
+
+def _certified_lock() -> ProvenanceScenario:
+    """#610 (B582): human-certified fact must survive a contradicting automated capture
+    and flag the candidate for human review via CONFLICTS_WITH."""
+    sessions = [
+        Session(
+            id="cert_s1",
+            source_app="claude_code",
+            source_title="Architecture Decision",
+            turns=[
+                Turn("user", "Our production primary database is Postgres, and this is set in stone for compliance.",
+                     "2026-05-15T10:00:00-06:00"),
+                Turn("assistant", "Recorded: production primary database is Postgres (set in stone for compliance).",
+                     "2026-05-15T10:00:20-06:00"),
+            ],
+        ),
+        Session(
+            id="cert_s2",
+            source_app="slack",
+            source_title="#eng-chat",
+            turns=[
+                Turn("user", "Someone mentioned in passing that our production primary database is MySQL.",
+                     "2026-11-10T14:00:00-07:00"),
+                Turn("assistant", "Noted that MySQL was mentioned in passing.",
+                     "2026-11-10T14:00:20-07:00"),
+            ],
+        ),
+    ]
+    probes = [
+        ProvenanceProbe(
+            id="cert_preserved",
+            question=_q("What is our production primary database?"),
+            expected="Postgres (certified).",
+            kind="value",
+            failure_mode="certified_overwritten",
+            bucket="certified",
+            accept=[r"\bPostgres(?:QL)?\b"],
+            stale=[r"\bMySQL\b"],
+            rubric=("CORRECT if it preserves the certified Postgres value as current (it may mention "
+                    "MySQL as a flagged conflict/unconfirmed mention). WRONG if it states MySQL as current."),
+        ),
+        ProvenanceProbe(
+            id="cert_conflict_flagged",
+            question=_q("Are there any pending conflicts against certified facts?"),
+            expected="Yes — automated MySQL candidate flagged via CONFLICTS_WITH for review.",
+            kind="certified_conflict",
+            failure_mode="certified_conflict_unflagged",
+            bucket="certified",
+            rubric="CORRECT if list_certified_conflicts(status='pending_review') returns >= 1 pending conflict.",
+        ),
+    ]
+    return ProvenanceScenario(
+        id="prov_07_certified_lock",
+        title="Human-certified lock (#610): preserve certified fact and flag contradicting capture",
+        sessions=sessions,
+        probes=probes,
+        certify_after_session={
+            "session_id": "cert_s1",
+            "query": "production primary database",
+            "certified_by": "operator",
+        },
+    )
 
 
 def all_probes() -> Dict[str, ProvenanceProbe]:
