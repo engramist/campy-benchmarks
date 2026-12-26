@@ -335,15 +335,37 @@ class CampyMCPClient:
         return {"status": "unknown_tool", "name": name}
 
     def notify_turn(self, role: str, content: str, session_id: str = "benchmark",
-                    speaker: Optional[str] = None, occurred_at: Optional[str] = None) -> Dict[str, Any]:
+                    speaker: Optional[str] = None, occurred_at: Optional[str] = None,
+                    source_app: Optional[str] = None, source_title: Optional[str] = None) -> Dict[str, Any]:
         """speaker/occurred_at (hippocampy B472): who said it and when it
-        happened, as fields; sent only when given."""
+        happened, as fields; sent only when given. source_app/source_title
+        (hippocampy #602, not shipped yet): which app and conversation it came
+        from; callers send them only when tool_input_properties says the
+        server takes them."""
         args: Dict[str, Any] = {"role": role, "content": content, "session_id": session_id}
         if speaker:
             args["speaker"] = speaker
         if occurred_at:
             args["occurred_at"] = occurred_at
+        if source_app:
+            args["source_app"] = source_app
+        if source_title:
+            args["source_title"] = source_title
         return self.call_tool("notify_turn", args)
+
+    def tool_input_properties(self, name: str) -> set:
+        """The argument names a tool's inputSchema advertises (tools/list), or
+        an empty set when the server does not list it (and in mock mode)."""
+        if self.mock_mode:
+            return set()
+        try:
+            res = self._send_request("tools/list", {})
+        except CampyClientError:
+            return set()
+        for tool in (res or {}).get("tools", []) or []:
+            if tool.get("name") == name:
+                return set(((tool.get("inputSchema") or {}).get("properties") or {}).keys())
+        return set()
 
     def current_truth(self, query: str) -> Dict[str, Any]:
         return self.call_tool("current_truth", {"query": query})
